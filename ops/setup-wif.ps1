@@ -27,6 +27,9 @@ $number   = (gcloud projects describe $Project --format='value(projectNumber)').
 $deployer = "github-deployer@$Project.iam.gserviceaccount.com"
 $runtime  = "functions-runtime@$Project.iam.gserviceaccount.com"
 $build    = "$number-compute@developer.gserviceaccount.com"
+# The Firebase CLI also checks permission to act as the App Engine default account before a functions deploy
+# (found by the first pipeline run, 2026-11-23).
+$appspot  = "$Project@appspot.gserviceaccount.com"
 Write-Host "Project $Project (number $number)"
 
 Step 'Enable the APIs Workload Identity needs'
@@ -69,7 +72,7 @@ foreach ($role in 'roles/firebase.admin', 'roles/cloudfunctions.admin', 'roles/r
 }
 
 Step 'Let github-deployer act as the runtime and build accounts only'
-foreach ($target in $runtime, $build) {
+foreach ($target in $runtime, $build, $appspot) {
   gcloud iam service-accounts add-iam-policy-binding $target --project=$Project --member="serviceAccount:$deployer" --role=roles/iam.serviceAccountUser --quiet | Out-Null
   Write-Host "may act as $target"
 }
