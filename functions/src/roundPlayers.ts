@@ -7,6 +7,7 @@ import { getDb } from './firestore';
 import { MAX_ROUND_PLAYER_EDITS } from './limits';
 import { cleanRatingTable, Course, RatingTable } from './roundRules';
 import { ROUND_STATUS } from './rounds';
+import { recomputeStandings } from './standings';
 import { callable, UsageTracker } from './usage';
 
 // Tee picks and check-in, per player per round (docs/rounds-data-model.md, section 2.1c).
@@ -113,7 +114,7 @@ export async function setRoundPlayers(
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
   const picksRef = roundRef.collection('roundPlayers');
 
-  return db.runTransaction(async (tx) => {
+  const outcome = await db.runTransaction(async (tx) => {
     const tournament = await readActiveTournament(tx, tournamentRef, usage);
     const admin = isAdminOf(tournament, uid);
     if (!admin && edits.some((edit) => edit.playerId !== uid)) {
@@ -249,8 +250,13 @@ export async function setRoundPlayers(
           checkedIn: item.state.checkedIn,
         }),
       ),
+      // A tee or table decides a player's handicap strokes and par, so once the round is under way the leaderboard
+      // must be rebuilt (check-in alone changes no number).
+      standingsStale: round.status !== ROUND_STATUS.SCHEDULED && changed.some((item) => item.teeChanged),
     };
   });
+  if (outcome.standingsStale) await recomputeStandings(db, tournamentId, roundId, usage);
+  return { players: outcome.players };
 }
 
 export const setRoundPlayersCallable = callable<SetRoundPlayersInput, { players: RoundPlayerView[] }>(

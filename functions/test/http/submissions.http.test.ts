@@ -53,6 +53,30 @@ describe('score submissions', { timeout: 90_000 }, () => {
     expect(round.id).toBeDefined();
   });
 
+  it('an accepted score builds the card and the gross and net leaderboard, readable by the roster but not a stranger', async () => {
+    const { a, b, g1, base } = await setupRound();
+    const s = sub(b.uid, 1, 5, g1, a.uid);
+    expect(await createDoc(a, base, 'submissions', s.id, s.data)).toBe(200);
+
+    // The same trigger rebuilds the leaderboard after writing the score.
+    const board = await waitForDoc(b, `${base}/standings/strokePlay`, (d) => Array.isArray(d.rows) && d.rows.some((r: { thru: number }) => r.thru === 1));
+    expect(board.http).toBe(200);
+    expect(board.data).toMatchObject({ formatId: 'strokePlay', ready: true, provisional: true, holesInPlay: 18 });
+    const row = (board.data!.rows as { playerId: string; gross: { total: number; toPar: number; rank: number } }[]).find((r) => r.playerId === b.uid)!;
+    expect(row.gross).toMatchObject({ total: 5, toPar: 1, rank: 1 });
+
+    const card = await readDoc(a, `${base}/cards/${b.uid}`);
+    expect(card.http).toBe(200);
+    expect(card.data?.holes?.['1']).toMatchObject({ strokes: 5, kind: 'played' });
+
+    // A private tournament's leaderboard is not for strangers; nobody writes it from a client.
+    const stranger = await signUp('onlooker');
+    expect((await readDoc(stranger, `${base}/standings/strokePlay`)).http).toBe(403);
+    expect((await readDoc(stranger, `${base}/cards/${b.uid}`)).http).toBe(403);
+    expect(await createDoc(a, base, 'standings', 'fake', { formatId: 'fake' })).toBe(403);
+    expect(await createDoc(a, base, 'cards', 'mine', { playerId: a.uid })).toBe(403);
+  });
+
   it('a score for someone outside the writer\'s group is turned away with a reason the writer can read', async () => {
     const { a, c, g2, base } = await setupRound();
     const s = sub(c.uid, 1, 4, g2, a.uid); // a is not in c's group

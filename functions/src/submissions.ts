@@ -14,6 +14,7 @@ import {
   REJECTION_REASONS,
   SubmissionFields,
 } from './scoreRules';
+import { recomputeStandings } from './standings';
 import { runWithUsage, UsageTracker } from './usage';
 
 // The score inbox (docs/rounds-data-model.md, sections 2.3 and 10). A phone writes a submission under
@@ -91,17 +92,20 @@ export async function processSubmission(
       return { result: 'recorded', decision: { outcome: 'rejected' }, submissionToEntryMs: createdMs === null ? null : now - createdMs };
     }
 
-    const [tournamentSnap, roundSnap, groupSnap, playerSnap] = await Promise.all([
+    const cardRef = roundRef.collection('cards').doc(fields.playerId);
+    const [tournamentSnap, roundSnap, groupSnap, playerSnap, cardSnap] = await Promise.all([
       tx.get(tournamentRef),
       tx.get(roundRef),
       tx.get(roundRef.collection('groups').doc(fields.groupId)),
       tx.get(tournamentRef.collection('players').doc(fields.playerId)),
+      tx.get(cardRef),
     ]);
-    usage.read(4);
+    usage.read(5);
     const tournament = tournamentSnap.data();
     const round = roundSnap.data();
     const group = groupSnap.data();
     const player = playerSnap.data();
+    const card = cardSnap.data();
 
     // Pull a clock that runs ahead back to the server's.
     const skewed = fields.clientTime > now + CLOCK_SKEW_ALLOWANCE_MS;
@@ -170,7 +174,16 @@ export async function processSubmission(
           : {}),
         processedAt: FieldValue.serverTimestamp(),
       });
-      usage.wrote(2);
+      // The player's card holds their current score on each hole: the entry with the latest phone time wins, ties
+      // broken by id (the same rule the official entries follow), so an older entry that arrives late cannot replace
+      // a newer one. The standings are built from cards, never from the raw entries.
+      const holes = { ...((card?.holes ?? {}) as Record<string, { clientTime: number; id: string }>) };
+      const current = holes[String(fields.hole)];
+      if (!current || clientTime > current.clientTime || (clientTime === current.clientTime && submissionId > current.id)) {
+        holes[String(fields.hole)] = { strokes, kind: fields.kind, clientTime, id: submissionId } as never;
+      }
+      tx.set(cardRef, { playerId: fields.playerId, holes, thru: Object.keys(holes).length, updatedAt: FieldValue.serverTimestamp() });
+      usage.wrote(3);
     }
     return {
       result: 'recorded',
@@ -191,6 +204,25 @@ export const onSubmissionCreated = onDocumentCreated(
     const enteredBy = event.data?.data()?.enteredBy;
     await runWithUsage('onSubmissionCreated', typeof enteredBy === 'string' ? enteredBy : undefined, async (usage) => {
       const outcome = await processSubmission(getDb(), tournamentId, roundId, submissionId, usage);
+      // An accepted score changes the leaderboard. A retry ('already') runs it again too: the first run may have
+      // recorded the score and then failed before the leaderboard was rebuilt, and rebuilding is idempotent.
+      const changesStandings = outcome.result === 'already' || (outcome.result === 'recorded' && outcome.decision?.outcome !== 'rejected');
+      if (changesStandings) {
+        const started = Date.now();
+        const standings = await recomputeStandings(getDb(), tournamentId, roundId, usage);
+        logger.info('standings_recomputed', {
+          event: 'standings_recomputed',
+          tournamentId,
+          roundId,
+          written: standings.written,
+          skipped: standings.skipped ?? null,
+          rows: standings.rows,
+          docsRead: standings.docsRead,
+          recomputeMs: Date.now() - started,
+          // Phone to leaderboard: from the submission being created to the standings being written.
+          submissionToStandingsMs: event.data?.createTime ? Date.now() - event.data.createTime.toMillis() : null,
+        });
+      }
       if (outcome.result === 'recorded') {
         logger.info('submission_processed', {
           event: 'submission_processed',

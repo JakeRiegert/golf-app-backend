@@ -94,12 +94,18 @@ describe('createRound and updateRound', { timeout: 60_000 }, () => {
     await refused(trip.organizer, 'updateTournament', { tournamentId: trip.tournamentId, defaultMaxGroupSize: 20 }, 'INVALID_ARGUMENT');
   });
 
-  it('keeps unopened round data closed, and opens scores and submissions only to the right people', async () => {
+  it('keeps unopened round data closed, and opens scores, submissions, cards and standings only to the right people', async () => {
     const trip = await newTrip({ visibility: 'public' });
     const round = await ok(trip.organizer, 'createRound', { tournamentId: trip.tournamentId, date: '2026-11-14' });
     const base = `tournaments/${trip.tournamentId}/rounds/${round.id}`;
-    for (const sub of ['disputes', 'cards']) {
+    for (const sub of ['disputes']) {
       expect((await listDocs(trip.organizer, `${base}/${sub}`)).http, sub).toBe(403);
+    }
+    // The leaderboard data is open to the roster and to spectators of a public tournament (see submissions.http.test.ts).
+    const onlooker = await signUp('onlooker');
+    for (const sub of ['cards', 'standings']) {
+      expect((await listDocs(trip.organizer, `${base}/${sub}`)).http, sub).toBe(200);
+      expect((await listDocs(onlooker, `${base}/${sub}`)).http, sub).toBe(200);
     }
     // Scores and the submission inbox are open now, to the people who should see them (see submissions.http.test.ts).
     expect((await listDocs(trip.organizer, `${base}/scores`)).http).toBe(200);

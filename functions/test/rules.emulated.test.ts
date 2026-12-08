@@ -81,6 +81,7 @@ beforeEach(async () => {
       for (const [sub, id] of [['scores', 's1'], ['disputes', 'd1'], ['cards', 'c1']]) {
         await setDoc(doc(round, sub, id), { playerId: 'mem', hole: 1 });
       }
+      await setDoc(doc(round, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
       await setDoc(doc(round, 'submissions', 'sub1'), { playerId: 'mem', hole: 1, strokes: 4, enteredBy: 'mem' });
       await setDoc(doc(round, 'submissions', 'sub-other'), { playerId: 'mem', hole: 2, strokes: 5, enteredBy: 'other' });
     }
@@ -186,12 +187,12 @@ describe('rounds and groups', () => {
   });
 });
 
-// Disputes and the derived cards and standings do not exist as readable data yet. Each is opened by the
-// build step that creates it, with its own allow and deny tests; until then no client can read or write any
-// of them, whoever they are. (When one opens, move its lines out of this test.)
+// Disputes do not exist as readable data yet. Each kind of round data is opened by the build step that creates
+// it, with its own allow and deny tests; until then no client can read or write it, whoever they are. (When one
+// opens, move its lines out of this test.)
 describe('round data that is not opened yet', () => {
   it('is closed to everyone: admins, members, spectators and strangers', async () => {
-    for (const sub of [['disputes', 'd1'], ['cards', 'c1']]) {
+    for (const sub of [['disputes', 'd1']]) {
       for (const uid of ['org', 'co', 'mem', 'stranger']) {
         const db = as(uid);
         await assertFails(getDoc(doc(db, 'tournaments', 't2', 'rounds', 'r1', sub[0], sub[1])));
@@ -303,6 +304,28 @@ describe('the score inbox (submissions) and official scores', () => {
       await assertFails(setDoc(doc(as(uid), ...pick('t1', 'new')), { playerId: 'new', teeId: 't1', checkedIn: true }));
       await assertFails(updateDoc(doc(as(uid), ...pick('t1', 'mem')), { checkedIn: false }));
       await assertFails(deleteDoc(doc(as(uid), ...pick('t1', 'mem'))));
+    }
+  });
+
+  it('cards and standings: members, admins and spectators of a public tournament read them; others cannot; nobody writes', async () => {
+    for (const [sub, id] of [['cards', 'c1'], ['standings', 'strokePlay']]) {
+      const at = (tid: string, ...rest: string[]) => ['tournaments', tid, 'rounds', 'r1', sub, ...rest] as const;
+      for (const uid of ['mem', 'org', 'co']) {
+        await assertSucceeds(getDoc(doc(as(uid), ...at('t1', id))));
+        await assertSucceeds(getDocs(collection(as(uid), ...at('t1'))));
+      }
+      await assertSucceeds(getDoc(doc(as('stranger'), ...at('t2', id)))); // public: spectators see the leaderboard
+      await assertFails(getDoc(doc(as('stranger'), ...at('t1', id)))); // private: strangers do not
+      await assertFails(getDoc(doc(anon(), ...at('t1', id))));
+      await assertFails(getDoc(doc(anon(), ...at('t2', id))));
+      await assertFails(getDoc(doc(as('mem'), ...at('t3', id)))); // suspended: members are cut off
+      await assertSucceeds(getDoc(doc(as('org'), ...at('t3', id)))); // ... admins are not
+      for (const uid of ['mem', 'org', 'stranger']) {
+        await assertFails(setDoc(doc(as(uid), ...at('t1', 'new')), { rows: [] }));
+        await assertFails(setDoc(doc(as(uid), ...at('t2', 'new')), { rows: [] }));
+        await assertFails(updateDoc(doc(as(uid), ...at('t1', id)), { rows: [] }));
+        await assertFails(deleteDoc(doc(as(uid), ...at('t1', id))));
+      }
     }
   });
 
