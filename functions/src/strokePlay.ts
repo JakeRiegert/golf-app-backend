@@ -38,6 +38,8 @@ export interface StrokePlayOptions {
   // How many holes make a finished round (the holes in play, skipped holes removed).
   holesInPlay: number;
   countback: boolean;
+  // Players listed with their scores but given no position (an organizer marked their card incomplete).
+  unranked?: ReadonlySet<string>;
 }
 
 type View = 'gross' | 'net';
@@ -74,7 +76,7 @@ export function strokePlayStandings(players: PlayerLine[], options: StrokePlayOp
   }
 
   function rankView(view: View): Map<string, { rank: number; tied: boolean }> {
-    const eligible = players.filter((p) => p.holes.length > 0 && (view === 'gross' || p.hasNet));
+    const eligible = players.filter((p) => p.holes.length > 0 && (view === 'gross' || p.hasNet) && !options.unranked?.has(p.playerId));
     const ordered = [...eligible].sort((a, b) => compare(a, b, view) || a.playerId.localeCompare(b.playerId));
     const ranks = new Map<string, { rank: number; tied: boolean }>();
     let groupStart = 0;

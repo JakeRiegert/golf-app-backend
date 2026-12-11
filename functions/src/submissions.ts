@@ -3,6 +3,7 @@ import * as logger from 'firebase-functions/logger';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 
 import { getDb } from './firestore';
+import { planLateScoreNotice } from './roundEnd';
 import { planRoundStart } from './roundStart';
 import { ROUND_STATUS } from './rounds';
 import {
@@ -139,6 +140,9 @@ export async function processSubmission(
     // The first score of a round that has not started starts it (handicap snapshot included). Reads first.
     const starts = decision.outcome !== 'rejected' && round?.status === ROUND_STATUS.SCHEDULED && tournament !== undefined;
     const startPlan = starts ? await planRoundStart(tx, tournamentRef, tournament!, roundRef, round!, usage) : null;
+    // A score typed before the round ended but delivered after it is announced to the group (one collapsed notice per
+    // person, see roundEnd.ts), so a late score never moves the leaderboard silently.
+    const lateNotice = decision.outcome === 'accepted_late' ? await planLateScoreNotice(tx, tournamentRef, roundId, fields.enteredBy, usage) : null;
 
     if (decision.outcome === 'rejected') {
       tx.update(submissionRef, {
@@ -150,6 +154,7 @@ export async function processSubmission(
       usage.wrote();
     } else {
       startPlan?.apply(fields.enteredBy, true);
+      lateNotice?.apply(fields.playerId, fields.hole);
       // A pickup is recorded as the round's maximum for the hole, and the phone's own number is kept beside it.
       const pickup = fields.kind === 'pickup' ? pickupValue(round!.scoring, round!.course?.holes[fields.hole - 1]?.par ?? null) : null;
       const strokes = pickup ?? fields.strokes;

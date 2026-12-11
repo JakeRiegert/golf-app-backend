@@ -15,6 +15,14 @@ export {
   deleteRoundCallable as deleteRound,
   updateRoundCallable as updateRound,
 } from './rounds';
+export {
+  cancelRoundCallable as cancelRound,
+  correctScoreCallable as correctScore,
+  endRoundCallable as endRound,
+  finishCardCallable as finishCard,
+  markIncompleteCallable as markIncomplete,
+  setPlayingHandicapCallable as setPlayingHandicap,
+} from './roundEnd';
 export { setRoundPlayersCallable as setRoundPlayers } from './roundPlayers';
 export { startRoundCallable as startRound } from './roundStart';
 export { onSubmissionCreated } from './submissions';

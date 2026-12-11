@@ -22,7 +22,7 @@ export const REJECTION_REASONS = {
   overMax: 'That is more than the most this round allows on that hole. Enter the maximum instead.',
   noPickups: 'This round records every stroke with no maximum, so a pickup cannot be entered. Enter the real score.',
   inReview: 'The round is in review: ask the organizer to change this score.',
-  finalized: 'The round is final: ask the organizer to reopen it to change a score.',
+  finalized: 'The round has ended: ask the organizer to change this score.',
 } as const;
 export type RejectionReason = keyof typeof REJECTION_REASONS;
 

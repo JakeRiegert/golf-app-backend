@@ -42,6 +42,13 @@ export const ACTIVITY_TYPES = [
   'groups_changed',
   'tee_time_changed',
   'round_players_changed',
+  'round_ended',
+  'round_cancelled',
+  'score_corrected',
+  'playing_handicap_changed',
+  'card_incomplete',
+  'card_marked_incomplete',
+  'late_score_added',
 ] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
@@ -73,6 +80,14 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   // A published tee time moving is something every player needs to see.
   tee_time_changed: 'essentials',
   round_players_changed: 'changes',
+  round_ended: 'changes',
+  // A rainout is something every player needs to see.
+  round_cancelled: 'essentials',
+  playing_handicap_changed: 'changes',
+  score_corrected: 'scoring',
+  card_incomplete: 'scoring',
+  card_marked_incomplete: 'scoring',
+  late_score_added: 'scoring',
 };
 
 // What each kind of event means, in plain words for the feed and the help pages. A test fails if a type
@@ -96,6 +111,13 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   groups_changed: "A round's groups were set or changed.",
   tee_time_changed: 'A tee time that was already published has moved. Check your group time.',
   round_players_changed: "An organizer set players' tees or check-in for a round. On a live round, check which tee you are playing.",
+  round_ended: 'The round ended. Players can no longer change scores; only the organizer can, and every change is posted here.',
+  round_cancelled: 'A round was cancelled. Its scores are kept but do not count.',
+  score_corrected: 'The organizer corrected a score on a hole. The old and new scores and the reason are shown.',
+  playing_handicap_changed: "The organizer changed a player's handicap for this round only. The old and new values are shown.",
+  card_incomplete: 'A group finished its card with holes missing. Only organizers see this, so they can fix it.',
+  card_marked_incomplete: "The organizer marked a player's card incomplete, or cleared that mark. Incomplete cards have no final position.",
+  late_score_added: 'A score typed before the round ended reached the server afterwards and was added. The organizer will check it.',
 };
 
 export interface ActivityInput {

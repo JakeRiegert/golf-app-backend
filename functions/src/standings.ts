@@ -92,6 +92,10 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   const cardsById = new Map(cards.docs.map((d) => [d.id, d.data()]));
   const snapshot = (round.playingHandicaps ?? {}) as Record<string, number>;
   const started = round.status !== 'scheduled';
+  // Players an organizer marked incomplete (round.incomplete { uid: { at, by, reason } }); see roundEnd.ts.
+  const marked = (round.incomplete ?? {}) as Record<string, unknown>;
+  const unranked = new Set<string>();
+  let outstanding = 0;
 
   const lines: PlayerLine[] = [];
   const extras = new Map<string, Record<string, unknown>>();
@@ -122,7 +126,16 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
       holes = buildHoleTable(course, table, playing, holesInPlay, scores);
     }
     lines.push({ playerId, holes, hasNet: playing !== null });
+    // Holes this player has not scored. An organizer's "incomplete" mark only counts while holes are still missing, so
+    // entering the missing scores later clears it without another step. Such a player is listed with their score but
+    // has no position; a player with holes missing and no mark is counted as outstanding (the round cannot end yet).
+    const holesMissing = holesInPlay.filter((h) => !scores.has(h)).length;
+    const incomplete = marked[playerId] !== undefined && holesMissing > 0;
+    if (incomplete) unranked.add(playerId);
+    if (holesMissing > 0 && !incomplete && rosterEntry?.withdrawn !== true) outstanding += 1;
     extras.set(playerId, {
+      incomplete,
+      holesMissing,
       teamId: rosterEntry?.teamId ?? null,
       withdrawn: rosterEntry?.withdrawn === true,
       teeId,
@@ -136,7 +149,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   }
 
   const ranked = course
-    ? strokePlayStandings(lines, { holesInPlay: holesInPlay.length, countback: round.scoring?.tiebreak === 'countback' })
+    ? strokePlayStandings(lines, { holesInPlay: holesInPlay.length, countback: round.scoring?.tiebreak === 'countback', unranked })
     : [];
   const rows = course
     ? ranked.map((row) => ({ ...row, ...extras.get(row.playerId) }))
@@ -153,6 +166,11 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
     roundStatus: round.status,
     // A live or unreviewed round's leaderboard is provisional; only a finalized round's is final.
     provisional: round.status !== 'finalized',
+    // The round has ended (players are locked out); admin changes after that are counted so the phone can say
+    // "Final, amended N times". `outstanding` is how many cards still need entering or marking incomplete.
+    ended: round.status === 'finalized',
+    amendments: typeof round.amendments === 'number' ? round.amendments : 0,
+    outstanding,
     holesInPlay: holesInPlay.length,
     allowance: NET_ALLOWANCE,
     hasHandicaps: lines.some((l) => l.hasNet),

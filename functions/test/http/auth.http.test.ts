@@ -8,6 +8,12 @@ import { call } from './helpers';
 const CALLABLES = [
   'assignCoAdmin',
   'assignTournamentPlayer',
+  'cancelRound',
+  'correctScore',
+  'endRound',
+  'finishCard',
+  'markIncomplete',
+  'setPlayingHandicap',
   'chooseTeam',
   'createRound',
   'createTeams',

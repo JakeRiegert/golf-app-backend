@@ -44,6 +44,9 @@ export const MAX_ROUND_NAME_LENGTH = 40;
 // The most strokes one hole can show, as a sanity bound for any score entry (a no-maximum format still needs
 // room for a 14 or a 25; the round's own maximum, double par by default, is tighter). Also in firestore.rules.
 export const MAX_STROKES = 30;
+
+// The short reason an admin gives for a change to a round (a corrected score, a handicap override, a missing card).
+export const MAX_REASON_LENGTH = 280;
 // Game formats a round may run. Stroke play (gross and net) is the first; others plug in later.
 export const FORMAT_IDS = ['strokePlay'] as const;
 
