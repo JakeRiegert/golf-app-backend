@@ -3,6 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 
 import { announce, logActivity } from './activity';
 import { assertAdmin, requireId, requireTournamentId } from './authz';
+import { resolveCourseSource } from './courses';
 import { getDb } from './firestore';
 import { DEFAULT_GROUP_SIZE, MAX_ROUNDS_PER_TOURNAMENT } from './limits';
 import {
@@ -54,6 +55,9 @@ export interface RoundSettings {
   maxGroupSize?: number;
   skippedHoles?: number[];
   course?: Course | null;
+  // Set with a course picked from a course lookup ("opengolf:<id>", from getCourse): the round then records where the
+  // course came from, and whether it was edited afterwards. Ignored unless the course is set or changed in this call.
+  courseSourceRef?: string;
   // The tee players are offered first at check-in (one of the course's tee ids). Defaults to the course's first tee.
   defaultTeeId?: string | null;
   formats?: RoundFormat[];
@@ -104,6 +108,7 @@ const SETTING_KEYS = [
   'maxGroupSize',
   'skippedHoles',
   'course',
+  'courseSourceRef',
   'defaultTeeId',
   'formats',
   'scoring',
@@ -223,6 +228,7 @@ export async function createRound(
     const maxGroupSize = cleanMaxGroupSize(input.maxGroupSize ?? tournament.defaultMaxGroupSize ?? DEFAULT_GROUP_SIZE);
     const skippedHoles = input.skippedHoles === undefined ? [] : cleanSkippedHoles(input.skippedHoles, range);
     const course = input.course === undefined ? null : cleanCourse(input.course, range);
+    const courseSource = await resolveCourseSource(tx, db, input.courseSourceRef, course, usage);
     const defaultTeeId = cleanDefaultTee(input.defaultTeeId, course, input.defaultTeeId !== undefined);
     const formats = input.formats === undefined ? DEFAULT_FORMATS : cleanFormats(input.formats);
     const defaultScoring = (tournament.defaultScoring as Scoring | null | undefined) ?? DEFAULT_SCORING;
@@ -245,7 +251,7 @@ export async function createRound(
       maxGroupSize,
       skippedHoles,
       course,
-      courseSource: course ? 'manual' : null,
+      courseSource,
       courseVerifiedAt: null,
       courseVerifiedBy: null,
       defaultTeeId,
@@ -288,7 +294,7 @@ export async function updateRound(
   const tournamentId = requireTournamentId(input.tournamentId);
   const roundId = requireId('roundId', input.roundId);
   rejectUnknownKeys(input, ['tournamentId', 'roundId']);
-  const given = SETTING_KEYS.filter((key) => key !== 'extendTournamentDates' && (input as Record<string, unknown>)[key] !== undefined);
+  const given = SETTING_KEYS.filter((key) => key !== 'extendTournamentDates' && key !== 'courseSourceRef' && (input as Record<string, unknown>)[key] !== undefined);
   if (given.length === 0) throw new HttpsError('invalid-argument', 'provide at least one setting to change');
   if (input.extendTournamentDates !== undefined && typeof input.extendTournamentDates !== 'boolean') {
     throw new HttpsError('invalid-argument', 'extendTournamentDates must be true or false');
@@ -326,6 +332,7 @@ export async function updateRound(
     const course = cleanCourse(input.course === undefined ? (current.course ?? null) : input.course, range);
     // A default tee given explicitly must exist on the course; otherwise the current one is kept while it is still
     // valid, and falls back to the course's first tee (so changing the course never leaves a dangling default).
+    const courseSource = await resolveCourseSource(tx, db, input.courseSourceRef, course, usage);
     const defaultTeeId = cleanDefaultTee(
       input.defaultTeeId === undefined ? (current.defaultTeeId ?? null) : input.defaultTeeId,
       course,
@@ -402,8 +409,9 @@ export async function updateRound(
     const updates: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
     for (const key of changed) updates[key] = next[key];
     if (changed.includes('course')) {
-      // A course entered or edited here is by hand; a later verification step records who checked it.
-      updates.courseSource = course ? 'manual' : null;
+      // By hand unless it came from a course lookup (and then marked edited if it no longer matches); a later
+      // verification step records who checked it.
+      updates.courseSource = courseSource;
       updates.courseVerifiedAt = null;
       updates.courseVerifiedBy = null;
     }

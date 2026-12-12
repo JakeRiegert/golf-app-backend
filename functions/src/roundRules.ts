@@ -329,6 +329,11 @@ export function cleanCourse(value: unknown, range: PlayRange): Course | null {
   return { name, holes, tees };
 }
 
+// A short fingerprint of the course's holes and tees, so two copies can be compared without listing 18 holes.
+export function courseFingerprint(course: Course): string {
+  return createHash('sha1').update(stableStringify([course.holes, course.tees])).digest('hex').slice(0, 8);
+}
+
 // A short description for the activity feed: enough to show what changed without storing 18 holes.
 export function courseSummary(course: Course | null): Record<string, unknown> | null {
   if (!course) return null;
@@ -336,7 +341,7 @@ export function courseSummary(course: Course | null): Record<string, unknown> | 
     name: course.name,
     tees: course.tees.map((tee) => tee.name),
     par: course.holes.reduce((total, hole) => total + hole.par, 0),
-    holes: createHash('sha1').update(stableStringify([course.holes, course.tees])).digest('hex').slice(0, 8),
+    holes: courseFingerprint(course),
   };
 }
 

@@ -90,6 +90,9 @@ beforeEach(async () => {
     await setDoc(doc(db, 'players', 'alice'), { displayName: 'Alice' });
     await setDoc(doc(db, 'players', 'alice', 'private', 'profile'), { email: 'alice@example.com' });
     await setDoc(doc(db, 'inviteCodes', 'ABC12345'), { tournamentId: 't1' });
+    await setDoc(doc(db, 'courses', 'opengolf_abc'), { provider: 'opengolf' });
+    await setDoc(doc(db, 'courseSearches', 'k1'), { query: 'pebble' });
+    await setDoc(doc(db, 'courseLookups', 'org_2026-12-12'), { count: 1 });
   });
 });
 
@@ -375,6 +378,16 @@ describe('server-only data', () => {
   it('no client can read the invite-code lookup', async () => {
     await assertFails(getDoc(doc(as('org'), 'inviteCodes', 'ABC12345')));
     await assertFails(getDoc(doc(as('stranger'), 'inviteCodes', 'ABC12345')));
+  });
+});
+
+describe('course lookup data is server-only', () => {
+  it.each(['courses/opengolf_abc', 'courseSearches/k1', 'courseLookups/org_2026-12-12'])('no client can read or write %s', async (path) => {
+    const [collection, id] = path.split('/');
+    for (const uid of ['org', 'stranger']) {
+      await assertFails(getDoc(doc(as(uid), collection, id)));
+      await assertFails(setDoc(doc(as(uid), collection, id), { count: 0 }));
+    }
   });
 });
 

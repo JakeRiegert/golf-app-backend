@@ -1,0 +1,31 @@
+{
+ "courses": [
+  {
+   "id": "8d35297d-23b4-4ed8-8a4d-10a5abbab61a",
+   "course_name": "Cimarron Golf Club Pebble Par 3 Course",
+   "city": "Cathedral City",
+   "state": "CA",
+   "country_iso": "US",
+   "lat": 33.8294565,
+   "lng": -116.4836598,
+   "type": "Public/Resort",
+   "par": 55,
+   "holes": 18,
+   "completeness": 0
+  },
+  {
+   "id": "40977ee8-33ee-4195-b6a2-99a4ca83c2bc",
+   "course_name": "Pebble Beach Golf Links",
+   "city": "Pebble Beach",
+   "state": "CA",
+   "country_iso": "US",
+   "lat": 36.5685,
+   "lng": -121.949,
+   "type": "Resort/Public",
+   "par": 72,
+   "holes": 18,
+   "completeness": 0
+  }
+ ],
+ "total": 2
+}

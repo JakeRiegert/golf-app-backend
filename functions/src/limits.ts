@@ -52,3 +52,13 @@ export const FORMAT_IDS = ['strokePlay'] as const;
 
 // Largest team wager pot an admin can record (a sanity bound, not a payments limit).
 export const MAX_WAGER_POT_AMOUNT = 100000;
+
+// Course lookups (docs/rounds-data-model.md 2.1b). A search or course fetch that has to ask the outside course service
+// counts against the caller's daily allowance; answers served from our own cache are free. A course changes rarely,
+// so it is kept for 90 days; a search list for a day.
+export const COURSE_LOOKUPS_PER_DAY = 60;
+export const COURSE_SEARCH_CACHE_HOURS = 24;
+export const COURSE_CACHE_DAYS = 90;
+export const MIN_COURSE_QUERY_LENGTH = 2;
+export const MAX_COURSE_QUERY_LENGTH = 60;
+export const COURSE_SEARCH_LIMIT = 10;
