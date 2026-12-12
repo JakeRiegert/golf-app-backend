@@ -173,6 +173,14 @@ service cloud.firestore {
         }
       }
 
+      // The tournament leaderboard: every round's stroke-play result added up, one document written only by a function.
+      // Same audience as the rounds' own leaderboards (roster, admins and spectators of a public tournament), and
+      // nothing private is stored in it.
+      match /standings/{formatId} {
+        allow read: if canView(tid);
+        allow write: if false;
+      }
+
       // The activity feed (announcements and audit trail). Admins read all of it. A roster member
       // of an active tournament reads events at level 'all', plus events at level 'affected' that
       // are about them. Rules do not filter, they only allow or deny a whole query, so a member

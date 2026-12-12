@@ -3,6 +3,7 @@ import { DocumentData, FieldValue, Firestore } from 'firebase-admin/firestore';
 import { buildHoleTable, NET_ALLOWANCE, playingHandicap, resolveTee } from './golfRules';
 import { Course, parForTable, playRange, RatingTable } from './roundRules';
 import { PlayerLine, strokePlayStandings } from './strokePlay';
+import { refreshTournamentStandings } from './tournamentStandings';
 import { UsageTracker } from './usage';
 
 // The leaderboard of a round (docs/rounds-data-model.md, sections 2.4 and 4b).
@@ -17,6 +18,8 @@ import { UsageTracker } from './usage';
 // trigger) and after a change that moves the numbers (setRoundPlayers). Concurrent runs are safe: each records the
 // newest input it saw (`basisMs`, the latest update time among every document it read), and a run that saw less
 // than what is already stored does not overwrite it.
+//
+// The tournament leaderboard (tournamentStandings.ts) is rebuilt from these documents at the end of every run.
 //
 // Not yet (documented in section 6): a coalescing queue, so a 400-player round recomputes at most once every few
 // seconds. The measurements (reads, duration) are logged so the day it matters shows up first.
@@ -188,5 +191,8 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
     usage.wrote();
     return true;
   });
+  // The tournament leaderboard adds the rounds up, so it is rebuilt after every round rebuild (also when this one was
+  // already up to date: an earlier run may have failed after writing the round but before the tournament).
+  await refreshTournamentStandings(db, tournamentId, usage);
   return { written, ...(written ? {} : { skipped: 'upToDate' as const }), rows: rows.length, docsRead };
 }

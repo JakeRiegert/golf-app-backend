@@ -75,6 +75,14 @@ describe('score submissions', { timeout: 90_000 }, () => {
     expect((await readDoc(stranger, `${base}/cards/${b.uid}`)).http).toBe(403);
     expect(await createDoc(a, base, 'standings', 'fake', { formatId: 'fake' })).toBe(403);
     expect(await createDoc(a, base, 'cards', 'mine', { playerId: a.uid })).toBe(403);
+
+    // The tournament leaderboard (the rounds added up) is built by the same trigger, with the same audience.
+    const tbase = base.split('/rounds/')[0];
+    const overall = await waitForDoc(b, `${tbase}/standings/strokePlay`, (d) => Array.isArray(d.rows) && d.rows.some((r: { thru: number }) => r.thru === 1));
+    expect(overall.data).toMatchObject({ formatId: 'strokePlay', ready: true, roundsCounted: 1, provisional: true });
+    expect(overall.data!.rows[0].gross).toMatchObject({ total: 5, toPar: 1, rank: 1 });
+    expect((await readDoc(stranger, `${tbase}/standings/strokePlay`)).http).toBe(403);
+    expect(await createDoc(a, tbase, 'standings', 'fake', { formatId: 'fake' })).toBe(403);
   });
 
   it('a score for someone outside the writer\'s group is turned away with a reason the writer can read', async () => {

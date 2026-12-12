@@ -82,6 +82,7 @@ beforeEach(async () => {
         await setDoc(doc(round, sub, id), { playerId: 'mem', hole: 1 });
       }
       await setDoc(doc(round, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
+      await setDoc(doc(db, 'tournaments', tid, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
       await setDoc(doc(round, 'submissions', 'sub1'), { playerId: 'mem', hole: 1, strokes: 4, enteredBy: 'mem' });
       await setDoc(doc(round, 'submissions', 'sub-other'), { playerId: 'mem', hole: 2, strokes: 5, enteredBy: 'other' });
     }
@@ -308,8 +309,9 @@ describe('the score inbox (submissions) and official scores', () => {
   });
 
   it('cards and standings: members, admins and spectators of a public tournament read them; others cannot; nobody writes', async () => {
-    for (const [sub, id] of [['cards', 'c1'], ['standings', 'strokePlay']]) {
-      const at = (tid: string, ...rest: string[]) => ['tournaments', tid, 'rounds', 'r1', sub, ...rest] as const;
+    // 'tournament' is the leaderboard that adds the rounds up; the others live under the round.
+    for (const [sub, id] of [['cards', 'c1'], ['standings', 'strokePlay'], ['tournament', 'strokePlay']]) {
+      const at = (tid: string, ...rest: string[]) => (sub === 'tournament' ? ['tournaments', tid, 'standings', ...rest] : ['tournaments', tid, 'rounds', 'r1', sub, ...rest]) as unknown as [string, ...string[]];
       for (const uid of ['mem', 'org', 'co']) {
         await assertSucceeds(getDoc(doc(as(uid), ...at('t1', id))));
         await assertSucceeds(getDocs(collection(as(uid), ...at('t1'))));
