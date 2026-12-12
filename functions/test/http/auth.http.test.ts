@@ -12,6 +12,7 @@ const CALLABLES = [
   'correctScore',
   'endRound',
   'finishCard',
+  'followTournament',
   'getCourse',
   'searchCourses',
   'markIncomplete',

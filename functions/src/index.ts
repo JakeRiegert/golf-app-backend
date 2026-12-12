@@ -5,6 +5,7 @@ export {
   assignTournamentPlayerCallable as assignTournamentPlayer,
   chooseTeamCallable as chooseTeam,
 } from './assignment';
+export { followTournamentCallable as followTournament } from './followers';
 export { getCourseCallable as getCourse, searchCoursesCallable as searchCourses } from './courses';
 export { setGroupsCallable as setGroups } from './groups';
 export { setMyHandicapCallable as setMyHandicap } from './handicap';

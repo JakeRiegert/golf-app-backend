@@ -62,6 +62,12 @@ service cloud.firestore {
         allow read: if signedIn() && me() == playerId;
         allow write: if false;
       }
+
+      // The public tournaments this person follows (written by followTournament). Only they can read their own list.
+      match /following/{tournamentId} {
+        allow read: if signedIn() && me() == playerId;
+        allow write: if false;
+      }
     }
 
     // "My tournaments": a collection-group query on roster entries filtered by playerId. Each

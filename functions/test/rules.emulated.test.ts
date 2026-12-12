@@ -90,6 +90,7 @@ beforeEach(async () => {
     await setDoc(doc(db, 'players', 'alice'), { displayName: 'Alice' });
     await setDoc(doc(db, 'players', 'alice', 'private', 'profile'), { email: 'alice@example.com' });
     await setDoc(doc(db, 'inviteCodes', 'ABC12345'), { tournamentId: 't1' });
+    await setDoc(doc(db, 'players', 'alice', 'following', 't1'), { tournamentId: 't1' });
     await setDoc(doc(db, 'courses', 'opengolf_abc'), { provider: 'opengolf' });
     await setDoc(doc(db, 'courseSearches', 'k1'), { query: 'pebble' });
     await setDoc(doc(db, 'courseLookups', 'org_2026-12-12'), { count: 1 });
@@ -378,6 +379,16 @@ describe('server-only data', () => {
   it('no client can read the invite-code lookup', async () => {
     await assertFails(getDoc(doc(as('org'), 'inviteCodes', 'ABC12345')));
     await assertFails(getDoc(doc(as('stranger'), 'inviteCodes', 'ABC12345')));
+  });
+});
+
+describe('the list of followed tournaments', () => {
+  it('is readable only by its owner, and never writable by a client', async () => {
+    await assertSucceeds(getDoc(doc(as('alice'), 'players', 'alice', 'following', 't1')));
+    await assertFails(getDoc(doc(as('stranger'), 'players', 'alice', 'following', 't1')));
+    await assertFails(getDoc(doc(as('org'), 'players', 'alice', 'following', 't1')));
+    await assertFails(setDoc(doc(as('alice'), 'players', 'alice', 'following', 't2'), { tournamentId: 't2' }));
+    await assertFails(deleteDoc(doc(as('alice'), 'players', 'alice', 'following', 't1')));
   });
 });
 
