@@ -82,6 +82,9 @@ beforeEach(async () => {
         await setDoc(doc(round, sub, id), { playerId: 'mem', hole: 1 });
       }
       await setDoc(doc(round, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
+      await setDoc(doc(round, 'recap', 'summary'), { version: 1 });
+      await setDoc(doc(round, 'recap', 'hole_1'), { version: 1, hole: 1 });
+      await setDoc(doc(round, 'recap', 'player_mem'), { version: 1, playerId: 'mem' });
       await setDoc(doc(db, 'tournaments', tid, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
       await setDoc(doc(round, 'submissions', 'sub1'), { playerId: 'mem', hole: 1, strokes: 4, enteredBy: 'mem' });
       await setDoc(doc(round, 'submissions', 'sub-other'), { playerId: 'mem', hole: 2, strokes: 5, enteredBy: 'other' });
@@ -195,6 +198,34 @@ describe('rounds and groups', () => {
 // Disputes do not exist as readable data yet. Each kind of round data is opened by the build step that creates
 // it, with its own allow and deny tests; until then no client can read or write it, whoever they are. (When one
 // opens, move its lines out of this test.)
+describe('the round recap', () => {
+  const path = (tid: string, id: string) => ['tournaments', tid, 'rounds', 'r1', 'recap', id] as const;
+
+  it('shows the summary to everyone who can see the tournament, spectators of a public one included', async () => {
+    for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t1', 'summary'))));
+    for (const uid of ['stranger', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t2', 'summary'))));
+    await assertFails(getDoc(doc(as('stranger'), ...path('t1', 'summary'))));
+    await assertFails(getDoc(doc(anon(), ...path('t2', 'summary'))));
+  });
+
+  it('keeps every player\'s scores and personal recap to the roster and the admins', async () => {
+    for (const id of ['hole_1', 'player_mem']) {
+      for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t2', id))));
+      await assertFails(getDoc(doc(as('stranger'), ...path('t2', id))));
+      await assertFails(getDoc(doc(anon(), ...path('t2', id))));
+      await assertFails(getDoc(doc(as('stranger'), ...path('t1', id))));
+    }
+  });
+
+  it('is never written by a client', async () => {
+    for (const uid of ['org', 'co', 'mem', 'stranger']) {
+      await assertFails(setDoc(doc(as(uid), ...path('t2', 'summary')), { version: 2 }));
+      await assertFails(setDoc(doc(as(uid), ...path('t2', 'hole_2')), { version: 2 }));
+      await assertFails(deleteDoc(doc(as(uid), ...path('t2', 'player_mem'))));
+    }
+  });
+});
+
 describe('round data that is not opened yet', () => {
   it('is closed to everyone: admins, members, spectators and strangers', async () => {
     for (const sub of [['disputes', 'd1']]) {

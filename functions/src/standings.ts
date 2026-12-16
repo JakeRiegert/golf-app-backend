@@ -1,6 +1,7 @@
 import { DocumentData, FieldValue, Firestore } from 'firebase-admin/firestore';
 
 import { buildHoleTable, NET_ALLOWANCE, playingHandicap, resolveTee } from './golfRules';
+import { refreshRoundRecapSafely } from './recap';
 import { Course, parForTable, playRange, RatingTable } from './roundRules';
 import { PlayerLine, strokePlayStandings } from './strokePlay';
 import { refreshTournamentStandings } from './tournamentStandings';
@@ -42,7 +43,7 @@ interface CardHole {
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 // The current score on each hole from a card document ({ holes: { "3": { strokes, kind } } }).
-function cardScores(card: DocumentData | undefined): Map<number, CardHole> {
+export function cardScores(card: DocumentData | undefined): Map<number, CardHole> {
   const out = new Map<number, CardHole>();
   const holes = (card?.holes ?? {}) as Record<string, { strokes?: unknown; kind?: unknown }>;
   for (const [key, value] of Object.entries(holes)) {
@@ -194,5 +195,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   // The tournament leaderboard adds the rounds up, so it is rebuilt after every round rebuild (also when this one was
   // already up to date: an earlier run may have failed after writing the round but before the tournament).
   await refreshTournamentStandings(db, tournamentId, usage);
+  // An ended round gets its recap built (and rebuilt after every admin correction); it skips itself when up to date.
+  if (round.status === 'finalized') await refreshRoundRecapSafely(db, tournamentId, roundId, usage);
   return { written, ...(written ? {} : { skipped: 'upToDate' as const }), rows: rows.length, docsRead };
 }

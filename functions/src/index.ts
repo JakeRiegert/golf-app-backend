@@ -8,6 +8,7 @@ export {
 export { followTournamentCallable as followTournament } from './followers';
 export { getCourseCallable as getCourse, searchCoursesCallable as searchCourses } from './courses';
 export { setGroupsCallable as setGroups } from './groups';
+export { rebuildRecapCallable as rebuildRecap } from './recap';
 export { setMyHandicapCallable as setMyHandicap } from './handicap';
 export { startTournamentCallable as startTournament } from './lifecycle';
 export { upsertPlayerProfile } from './players';
