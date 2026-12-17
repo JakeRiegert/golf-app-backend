@@ -41,6 +41,8 @@ export interface SkinsHole {
   leaders: string[];
   // Players still playing who have not scored it yet.
   waitingOn: number;
+  // Set on a hole nobody can win because part of the field never got to play it.
+  cutShort?: true;
 }
 
 export interface SkinsOutcome {
@@ -58,6 +60,8 @@ export function computeSkins(input: {
   scoring: SkinsScoring;
   // The round has ended: nothing more is coming, so no hole waits.
   ended: boolean;
+  // Holes that part of the field never got to play (see skins.ts): nobody wins them, whoever else scored them.
+  cutShortHoles?: Set<number>;
 }): SkinsOutcome {
   const value = (s: SkinsHoleScore) => (input.scoring === 'net' ? s.net : s.gross);
   const holes: SkinsHole[] = [];
@@ -65,6 +69,10 @@ export function computeSkins(input: {
   const winners: string[] = [];
 
   for (const hole of input.holesInPlay) {
+    if (input.cutShortHoles?.has(hole)) {
+      holes.push({ hole, status: 'none', winnerId: null, score: null, leaders: [], waitingOn: 0, cutShort: true });
+      continue;
+    }
     const scored = input.competitors.filter((c) => c.scores.has(hole));
     const waitingOn = input.ended ? 0 : input.competitors.filter((c) => c.stillPlaying && !c.scores.has(hole)).length;
     // A pickup is an assigned number, not a score: it can neither win a skin nor tie one.

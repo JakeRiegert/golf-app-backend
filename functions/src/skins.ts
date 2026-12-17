@@ -73,6 +73,8 @@ export interface SkinsData {
   answers: Map<string, SkinsAnswer[]>;
   picks: Map<string, DocumentData>;
   grouped: Set<string>;
+  // Each group's players: who was out on the course together.
+  groups: string[][];
   roster: Map<string, DocumentData>;
   // The handicaps already fixed by an earlier build (the stored money document).
   frozen: Record<string, FrozenHandicap>;
@@ -115,6 +117,7 @@ export async function readSkinsData(
     answers: new Map(entries.docs.map((d) => [d.id, answersOf(d.data())])),
     picks: new Map(picks.docs.map((d) => [d.id, d.data()])),
     grouped,
+    groups: groups.docs.map((g) => (g.data().playerIds ?? []) as string[]),
     roster: new Map(roster.docs.map((d) => [d.id, d.data()])),
     frozen: (moneySnap.data()?.handicaps ?? {}) as Record<string, FrozenHandicap>,
     basisMs,
@@ -138,6 +141,23 @@ function cardHoles(card: DocumentData | undefined): Map<number, { strokes: numbe
     if (Number.isInteger(Number(key)) && strokes !== null) out.set(Number(key), { strokes, kind: value.kind === 'pickup' ? 'pickup' : 'played' });
   }
   return out;
+}
+
+// Holes a whole group never got to play (dark, weather). They give nobody a skin, because that group paid for a chance
+// at them. One player leaving early is different: their group still played on. Only groups with someone who has money
+// in count, and only once the group is not coming back: the round has ended, or all of them are marked incomplete or
+// withdrawn. The app cannot tell why a whole group stopped.
+function holesCutShort(data: SkinsData, holesInPlay: number[], inThePot: Set<string>, ended: boolean): Set<number> {
+  const incomplete = (data.round.incomplete ?? {}) as Record<string, unknown>;
+  const cut = new Set<number>();
+  for (const members of data.groups) {
+    if (!members.some((id) => inThePot.has(id))) continue;
+    const gone = (id: string) => incomplete[id] !== undefined || data.roster.get(id)?.withdrawn === true;
+    if (!ended && !members.every(gone)) continue;
+    const played = new Set(members.flatMap((id) => [...cardHoles(data.cards.get(id)).keys()]));
+    for (const hole of holesInPlay) if (!played.has(hole)) cut.add(hole);
+  }
+  return cut;
 }
 
 export function evaluateSkins(data: SkinsData): SkinsEvaluation {
@@ -204,7 +224,8 @@ export function evaluateSkins(data: SkinsData): SkinsEvaluation {
     });
   }
 
-  const outcome = computeSkins({ holesInPlay, competitors, scoring: settings.scoring, ended: ended || cancelled });
+  const cutShortHoles = holesCutShort(data, holesInPlay, new Set(counted), ended);
+  const outcome = computeSkins({ holesInPlay, competitors, scoring: settings.scoring, ended: ended || cancelled, cutShortHoles });
   const pot = splitEntryPot({ entryCents: data.entryCents, playerIds: counted, winners: outcome.winners, refund: cancelled });
   return { status: cancelled ? 'cancelled' : ended ? 'final' : 'provisional', outcome, pot, entrants, handicaps };
 }

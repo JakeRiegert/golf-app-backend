@@ -75,6 +75,20 @@ describe('winning a skin', () => {
     expect(out.totalSkins).toBe(1);
   });
 
+  it('gives nobody a hole that part of the field never got to play', () => {
+    const scores = (gross: number) => new Map([1, 2].map((h) => [h, { gross, net: gross, pickup: false }]));
+    const out = computeSkins({
+      holesInPlay: [1, 2],
+      competitors: [{ id: 'a', scores: scores(3), stillPlaying: true }, { id: 'b', scores: scores(4), stillPlaying: true }],
+      scoring: 'gross',
+      ended: true,
+      cutShortHoles: new Set([2]),
+    });
+    expect(out.holes[0]).toMatchObject({ status: 'won', winnerId: 'a' });
+    expect(out.holes[1]).toEqual({ hole: 2, status: 'none', winnerId: null, score: null, leaders: [], waitingOn: 0, cutShort: true });
+    expect(out).toMatchObject({ totalSkins: 1, won: { a: 1 } });
+  });
+
   it('counts only the holes in play', () => {
     const out = run([player('alex', [3, 3, 3]), player('sam', [4, 4, 4])], { holes: [2, 3] });
     expect(out.holes.map((h) => h.hole)).toEqual([2, 3]);

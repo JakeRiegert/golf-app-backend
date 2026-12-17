@@ -294,6 +294,37 @@ describe('winning and paying out', () => {
     expect(await nets(c)).toEqual({ p1: 1000, p2: 1000, p3: -1000, p4: -1000 });
   });
 
+  it('plays only the holes every group got to when a whole group is cut short', async () => {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [3, 4, 4, 4]);
+    // The first group gets further; the second is stopped after hole 1.
+    await hole(c, 2, [3, 4, null, null]);
+    expect((await fieldDoc(c))!.holes[1]).toMatchObject({ status: 'open', waitingOn: 2 });
+    await markIncomplete(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p3' }, u());
+    await markIncomplete(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p4' }, u());
+    const field = (await fieldDoc(c))!;
+    expect(field.holes[1]).toMatchObject({ status: 'none', cutShort: true });
+    expect(field).toMatchObject({ totalSkins: 1, won: { p1: 1 } });
+    // The whole pot goes to the one hole everyone played.
+    expect(await nets(c)).toEqual({ p1: 3000, p2: -1000, p3: -1000, p4: -1000 });
+  });
+
+  it('returns every entry when the round ends before every group played any hole in common', async () => {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [3, 4, null, null]);
+    await hole(c, 2, [null, null, 3, 4]);
+    for (const p of ['p1', 'p2', 'p3', 'p4']) await markIncomplete(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: p }, u());
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    expect((await fieldDoc(c))!).toMatchObject({ status: 'final', totalSkins: 0 });
+    expect(await nets(c)).toEqual({ p1: 0, p2: 0, p3: 0, p4: 0 });
+  });
+
   it('never lets a pickup win', async () => {
     const c = await setup();
     await skins(c);
