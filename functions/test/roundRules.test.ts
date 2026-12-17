@@ -13,7 +13,6 @@ import {
   cleanRoundName,
   cleanScoring,
   cleanSkippedHoles,
-  cleanSkins,
   cleanTeeTime,
   cleanTimeZone,
   courseSummary,
@@ -265,7 +264,7 @@ describe('course snapshot', () => {
   });
 });
 
-describe('formats, scoring and skins', () => {
+describe('formats and scoring', () => {
   it('knows stroke play and rejects unknown or repeated formats', () => {
     expect(cleanFormats([{ formatId: 'strokePlay' }])).toEqual([{ formatId: 'strokePlay', config: {} }]);
     invalid(() => cleanFormats([{ formatId: 'wolf' }]), 'formatId');
@@ -314,19 +313,6 @@ describe('formats, scoring and skins', () => {
   it('a fixed maximum can be up to the app-wide stroke limit (30)', () => {
     expect(cleanScoring({ maxScore: { mode: 'fixed', value: 30 } }).maxScore.value).toBe(30);
     invalid(() => cleanScoring({ maxScore: { mode: 'fixed', value: 31 } }), '30');
-  });
-
-  it('fills skins defaults and checks the amount', () => {
-    expect(cleanSkins({})).toEqual({ enabled: false, mode: 'perSkin', value: null, carryover: false });
-    expect(cleanSkins({ enabled: true, mode: 'potSplit', value: 20.456, carryover: true })).toEqual({
-      enabled: true,
-      mode: 'potSplit',
-      value: 20.46,
-      carryover: true,
-    });
-    invalid(() => cleanSkins({ value: -1 }));
-    invalid(() => cleanSkins({ enabled: 'yes' }));
-    invalid(() => cleanSkins({ mode: 'free' }));
   });
 });
 

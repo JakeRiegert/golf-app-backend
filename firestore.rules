@@ -178,6 +178,21 @@ service cloud.firestore {
           allow write: if false;
         }
 
+        // Skins (written only by functions, see skins.ts). Who won each hole has the same audience as the leaderboard.
+        // Everything about money (the entry, who is in, the pot and balances) is for roster members and admins only.
+        match /private/{docId} {
+          allow read: if canViewPrivate(tid);
+          allow write: if false;
+        }
+        match /skinsEntries/{pid} {
+          allow read: if canViewPrivate(tid);
+          allow write: if false;
+        }
+        match /skins/{docId} {
+          allow read: if docId == 'field' ? canView(tid) : canViewPrivate(tid);
+          allow write: if false;
+        }
+
         // The round recap (written only by functions, see recap.ts). The summary (winner, the hole breakdown,
         // highlights) has the same audience as the leaderboard, spectators of a public tournament included. The
         // per-hole documents (every player's score) and each player's own recap with their playing group are for

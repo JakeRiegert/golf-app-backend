@@ -337,7 +337,7 @@ describe('correctScore', () => {
     await expect(correctScore(db, 'org', { ...base, hole: 12 }, u())).rejects.toMatchObject({ code: 'invalid-argument' }); // a nine-hole round
     await expect(correctScore(db, 'org', { ...base, strokes: 25 }, u())).rejects.toMatchObject({ code: 'invalid-argument' });
     await expect(correctScore(db, 'org', { ...base, strokes: 0 }, u())).rejects.toMatchObject({ code: 'invalid-argument' });
-    await expect(correctScore(db, 'org', { ...base, playerId: 'org' }, u())).rejects.toMatchObject({ code: 'failed-precondition' });
+    await expect(correctScore(db, 'org', { ...base, playerId: 'org', reason: 'Checking' }, u())).rejects.toMatchObject({ code: 'failed-precondition' });
   });
 
   it('works on an ended round with a reason, counts the amendment, and says so in the leaderboard', async () => {
@@ -379,9 +379,9 @@ describe('setPlayingHandicap', () => {
   it('removes a handicap with null (the player is then gross only) and does nothing for the same value', async () => {
     const { tid, rid, g1 } = await setup();
     await fill(tid, rid, 'p1', g1, 3);
-    const same = await setPlayingHandicap(db, 'org', { tournamentId: tid, roundId: rid, playerId: 'p1', handicap: 20 }, u());
+    const same = await setPlayingHandicap(db, 'org', { tournamentId: tid, roundId: rid, playerId: 'p1', handicap: 20, reason: 'Checking' }, u());
     expect(same.changed).toBe(false);
-    await setPlayingHandicap(db, 'org', { tournamentId: tid, roundId: rid, playerId: 'p1', handicap: null }, u());
+    await setPlayingHandicap(db, 'org', { tournamentId: tid, roundId: rid, playerId: 'p1', handicap: null, reason: 'No official handicap' }, u());
     const row = rowOf(await standings(tid, rid), 'p1');
     expect(row.playingHandicap).toBeNull();
     expect(row.net).toBeNull();
@@ -394,7 +394,7 @@ describe('setPlayingHandicap', () => {
     await expect(setPlayingHandicap(db, 'org', base, u())).rejects.toMatchObject({ code: 'failed-precondition' }); // not started
     for (const [p, g] of [['p1', g1], ['p2', g1], ['p3', g2], ['p4', g2]] as const) await fill(tid, rid, p, g);
     await expect(setPlayingHandicap(db, 'p1', base, u())).rejects.toMatchObject({ code: 'permission-denied' });
-    await expect(setPlayingHandicap(db, 'org', { ...base, playerId: 'nobody' }, u())).rejects.toMatchObject({ code: 'not-found' });
+    await expect(setPlayingHandicap(db, 'org', { ...base, playerId: 'nobody', reason: 'Checking' }, u())).rejects.toMatchObject({ code: 'not-found' });
     await expect(setPlayingHandicap(db, 'org', { ...base, handicap: 99 }, u())).rejects.toMatchObject({ code: 'invalid-argument' });
     await endRound(db, 'org', { tournamentId: tid, roundId: rid }, u());
     await expect(setPlayingHandicap(db, 'org', base, u())).rejects.toMatchObject({ code: 'invalid-argument' }); // reason required

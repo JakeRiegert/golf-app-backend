@@ -53,6 +53,9 @@ export const FORMAT_IDS = ['strokePlay'] as const;
 // Largest team wager pot an admin can record (a sanity bound, not a payments limit).
 export const MAX_WAGER_POT_AMOUNT = 100000;
 
+// Largest skins entry per player, in dollars (a sanity bound, not a payments limit: no money moves).
+export const MAX_SKINS_ENTRY = 10000;
+
 // Course lookups (docs/rounds-data-model.md 2.1b). A search or course fetch that has to ask the outside course service
 // counts against the caller's daily allowance; answers served from our own cache are free. A course changes rarely,
 // so it is kept for 90 days; a search list for a day.

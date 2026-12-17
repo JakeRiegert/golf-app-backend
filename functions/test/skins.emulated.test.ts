@@ -1,0 +1,476 @@
+import { initializeApp } from 'firebase-admin/app';
+import { Firestore, getFirestore } from 'firebase-admin/firestore';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import { assignTournamentPlayer } from '../src/assignment';
+import { setGroups } from '../src/groups';
+import { setMyHandicap } from '../src/handicap';
+import { joinTournament } from '../src/roster';
+import { cancelRound, correctScore, endRound, markIncomplete, setPlayingHandicap } from '../src/roundEnd';
+import { setRoundPlayers } from '../src/roundPlayers';
+import { createRound, deleteRound } from '../src/rounds';
+import { startRound } from '../src/roundStart';
+import { setRoundSkins, setSkinsEntry } from '../src/skins';
+import { recomputeStandings } from '../src/standings';
+import { processSubmission } from '../src/submissions';
+import { createTournament } from '../src/tournaments';
+import { assignCoAdmin } from '../src/tournamentAdmin';
+import { UsageTracker } from '../src/usage';
+
+// Needs the Firestore emulator: run via `npm run test:emulated`.
+// Field skins from setup to money: settings, opting in, the lock, who wins, the pot, corrections and cancelling.
+
+let db: Firestore;
+
+beforeAll(() => {
+  db = getFirestore(initializeApp({ projectId: 'demo-golf-skins' }, 'skins-test'));
+});
+
+beforeEach(async () => {
+  await db.recursiveDelete(db.collection('tournaments'));
+  await db.recursiveDelete(db.collection('inviteCodes'));
+});
+
+const u = () => new UsageTracker();
+
+// A nine-hole round, par 4 everywhere, stroke index equal to the hole number.
+const holes = Array.from({ length: 18 }, (_, i) => ({ par: 4, strokeIndex: i + 1 }));
+const yards = Array.from({ length: 18 }, () => 350);
+const course = {
+  name: 'C',
+  holes,
+  tees: [
+    { id: 'blue', name: 'Blue', yards, men: { rating: 72, slope: 113 } },
+    { id: 'gold', name: 'Gold', yards, men: { rating: 82, slope: 113 } },
+  ],
+};
+
+// org organizes (and can play); p1..p4 have handicaps 0, 0, none and 18 (nine strokes over nine holes).
+async function setup(opts: { groups?: string[][] | null } = {}) {
+  const t = await createTournament(db, 'org', { name: 'Cup', startDate: '2026-11-13', endDate: '2026-11-15' }, u());
+  for (const p of ['p1', 'p2', 'p3', 'p4']) await joinTournament(db, p, { inviteCode: t.inviteCode }, u());
+  await setMyHandicap(db, 'p1', { tournamentId: t.id, handicap: 0 }, u());
+  await setMyHandicap(db, 'p2', { tournamentId: t.id, handicap: 0 }, u());
+  await setMyHandicap(db, 'p4', { tournamentId: t.id, handicap: 18 }, u());
+  const round = await createRound(db, 'org', { tournamentId: t.id, date: '2026-11-14', holesPlanned: 9, course: course as never }, u());
+  const groups = opts.groups === undefined ? [['p1', 'p2'], ['p3', 'p4']] : opts.groups;
+  let groupOf: Record<string, string> = {};
+  if (groups) {
+    const set = await setGroups(db, 'org', { tournamentId: t.id, roundId: round.id, groups: groups.map((playerIds) => ({ playerIds })) as never }, u());
+    groupOf = Object.fromEntries(set.groups.flatMap((g, i) => groups[i].map((p) => [p, g.id])));
+  }
+  return { tid: t.id, rid: round.id, groupOf, inviteCode: t.inviteCode };
+}
+type Ctx = Awaited<ReturnType<typeof setup>>;
+
+const tournamentRef = (c: Ctx) => db.collection('tournaments').doc(c.tid);
+const roundRef = (c: Ctx) => tournamentRef(c).collection('rounds').doc(c.rid);
+const roundDoc = async (c: Ctx) => (await roundRef(c).get()).data()!;
+const fieldDoc = async (c: Ctx) => (await roundRef(c).collection('skins').doc('field').get()).data();
+const moneyDoc = async (c: Ctx) => (await roundRef(c).collection('skins').doc('fieldMoney').get()).data();
+const events = async (c: Ctx, type: string) => (await tournamentRef(c).collection('activity').where('type', '==', type).get()).docs.map((d) => d.data());
+const nets = async (c: Ctx) => Object.fromEntries(Object.entries((await moneyDoc(c))!.balances as Record<string, { net: number }>).map(([k, v]) => [k, v.net]));
+
+const skins = (c: Ctx, over: Record<string, unknown> = {}) =>
+  setRoundSkins(db, 'org', { tournamentId: c.tid, roundId: c.rid, enabled: true, participation: 'choose', entry: 10, scoring: 'gross', acknowledged: true, ...over }, u());
+const answer = (c: Ctx, uid: string, isIn: boolean, playerId?: string, nowMs?: () => number) =>
+  setSkinsEntry(db, uid, { tournamentId: c.tid, roundId: c.rid, in: isIn, ...(playerId ? { playerId } : {}) }, u(), nowMs);
+const everyoneIn = async (c: Ctx, players = ['p1', 'p2', 'p3', 'p4']) => {
+  for (const p of players) await answer(c, p, true);
+};
+const start = (c: Ctx, skinsAnswers?: Record<string, boolean>) =>
+  startRound(db, 'org', { tournamentId: c.tid, roundId: c.rid, skinsAnswers }, u());
+
+let clock = 0;
+// One score through the inbox, followed by the rebuild the trigger does.
+async function score(c: Ctx, playerId: string, hole: number, strokes: number, opts: { kind?: string; clientTime?: number } = {}) {
+  const clientTime = opts.clientTime ?? Date.now() + ++clock;
+  const id = `${playerId}_${hole}_${clientTime}`;
+  await roundRef(c).collection('submissions').doc(id).set({ playerId, hole, strokes, kind: opts.kind ?? 'played', groupId: c.groupOf[playerId], enteredBy: playerId, clientTime });
+  const result = await processSubmission(db, c.tid, c.rid, id, u());
+  await recomputeStandings(db, c.tid, c.rid, u());
+  return result;
+}
+// Scores for one hole, in the order p1, p2, p3, p4 (null: none yet).
+async function hole(c: Ctx, n: number, strokes: (number | null)[]) {
+  for (const [i, s] of strokes.entries()) if (s !== null) await score(c, `p${i + 1}`, n, s);
+}
+
+describe('setting up skins on a round', () => {
+  it('stores the terms on the round and the money apart from it, and tells everyone', async () => {
+    const c = await setup();
+    const view = await skins(c);
+    expect(view).toMatchObject({ enabled: true, participation: 'choose', unanswered: 'out', scoring: 'gross', entry: 10 });
+    const round = await roundDoc(c);
+    expect(round.skins).toEqual({ enabled: true, participation: 'choose', unanswered: 'out', scoring: 'gross' });
+    expect(JSON.stringify(round)).not.toContain('entryCents');
+    expect((await roundRef(c).collection('private').doc('skins').get()).data()!.entryCents).toBe(1000);
+    const [event] = await events(c, 'skins_settings_changed');
+    expect(event).toMatchObject({ level: 'all', data: { entry: 10, enabled: true } });
+  });
+
+  it('defaults to net for a net round and to leaving the unanswered out', async () => {
+    const c = await setup();
+    const view = await skins(c, { scoring: undefined });
+    expect(view).toMatchObject({ scoring: 'net', unanswered: 'out' });
+  });
+
+  it('needs the "I understand" for players choose, an entry, and an admin', async () => {
+    const c = await setup();
+    await expect(skins(c, { acknowledged: false })).rejects.toMatchObject({ code: 'failed-precondition' });
+    await expect(skins(c, { entry: undefined })).rejects.toMatchObject({ code: 'invalid-argument' });
+    for (const entry of [0, -5, 1.005, 10001, '10']) await expect(skins(c, { entry })).rejects.toMatchObject({ code: 'invalid-argument' });
+    await expect(setRoundSkins(db, 'p1', { tournamentId: c.tid, roundId: c.rid, enabled: true, entry: 10, acknowledged: true }, u())).rejects.toMatchObject({
+      code: 'permission-denied',
+    });
+    // Mandatory skins need no tick.
+    await skins(c, { participation: 'everyone', acknowledged: false });
+  });
+
+  it('clears everyone\'s answer when the terms change, but not when only the OUT or IN choice does', async () => {
+    const c = await setup();
+    await skins(c);
+    await answer(c, 'p1', true);
+    expect((await skins(c, { unanswered: 'in' })).answersCleared).toBe(0);
+    expect((await skins(c)).answersCleared).toBe(0);
+    expect((await skins(c, { entry: 20 })).answersCleared).toBe(1);
+    expect((await roundRef(c).collection('skinsEntries').get()).size).toBe(0);
+    await answer(c, 'p1', true);
+    expect((await skins(c, { entry: 20, scoring: 'net' })).answersCleared).toBe(1);
+  });
+
+  it('is fixed once the round starts, and turning it off removes the money settings', async () => {
+    const c = await setup();
+    await skins(c);
+    await setRoundSkins(db, 'org', { tournamentId: c.tid, roundId: c.rid, enabled: false }, u());
+    expect((await roundDoc(c)).skins.enabled).toBe(false);
+    expect((await roundRef(c).collection('private').doc('skins').get()).exists).toBe(false);
+    await start(c);
+    await expect(skins(c)).rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+
+  it('goes with a deleted round', async () => {
+    const c = await setup();
+    await skins(c);
+    await answer(c, 'p1', true);
+    await deleteRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    expect((await roundRef(c).collection('skinsEntries').get()).size).toBe(0);
+    expect((await roundRef(c).collection('private').get()).size).toBe(0);
+  });
+});
+
+describe('getting in', () => {
+  it('lets a player answer and change their mind before the start, never after', async () => {
+    const c = await setup();
+    await skins(c);
+    await answer(c, 'p1', true);
+    await answer(c, 'p1', false);
+    expect((await roundRef(c).collection('skinsEntries').doc('p1').get()).data()).toMatchObject({ in: false, byAdmin: false });
+    await start(c, { p1: false, p2: false, p3: false, p4: false });
+    await expect(answer(c, 'p1', true)).rejects.toMatchObject({ code: 'failed-precondition' });
+    await expect(answer(c, 'org', true, 'p1')).rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+
+  it("lets the organizer answer for someone, which the player cannot override", async () => {
+    const c = await setup();
+    await skins(c);
+    await expect(answer(c, 'p1', true, 'p2')).rejects.toMatchObject({ code: 'permission-denied' });
+    await answer(c, 'org', true, 'p2');
+    await expect(answer(c, 'p2', false)).rejects.toMatchObject({ code: 'failed-precondition' });
+    const [event] = await events(c, 'skins_entry_set');
+    expect(event).toMatchObject({ level: 'affected', targetPlayerId: 'p2', data: { in: true } });
+    await answer(c, 'org', false, 'p2'); // the organizer can still change it
+  });
+
+  it('refuses strangers, rounds without skins, and mandatory rounds', async () => {
+    const c = await setup();
+    await expect(answer(c, 'p1', true)).rejects.toMatchObject({ code: 'failed-precondition' });
+    await skins(c);
+    await expect(answer(c, 'stranger', true)).rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(answer(c, 'org', true, 'nobody')).rejects.toMatchObject({ code: 'not-found' });
+    await skins(c, { participation: 'everyone' });
+    await expect(answer(c, 'p1', false)).rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+});
+
+describe('the Start button', () => {
+  it('will not start with anyone unanswered, and takes the organizer\'s answers', async () => {
+    const c = await setup();
+    await skins(c);
+    await answer(c, 'p1', true);
+    await expect(start(c)).rejects.toMatchObject({ code: 'failed-precondition', details: { skinsUnanswered: ['p2', 'p3', 'p4'] } });
+    expect((await roundDoc(c)).status).toBe('scheduled');
+    await expect(start(c, { p2: true, p3: true })).rejects.toMatchObject({ details: { skinsUnanswered: ['p4'] } });
+    await start(c, { p2: true, p3: false, p4: false });
+    const round = await roundDoc(c);
+    expect(round).toMatchObject({ status: 'live', skinsField: ['p1', 'p2', 'p3', 'p4'], skinsIndexes: { p1: 0, p2: 0, p4: 18 } });
+    expect(typeof round.skinsLockAt).toBe('number');
+    expect((await roundRef(c).collection('skinsEntries').doc('p2').get()).data()).toMatchObject({ in: true, byAdmin: true });
+  });
+
+  it('asks only the players in a group, and everyone on the roster when there are no groups', async () => {
+    const some = await setup({ groups: [['p1', 'p2']] });
+    await skins(some);
+    await expect(start(some)).rejects.toMatchObject({ details: { skinsUnanswered: ['p1', 'p2'] } });
+    const none = await setup({ groups: null });
+    await skins(none);
+    await expect(start(none)).rejects.toMatchObject({ details: { skinsUnanswered: ['org', 'p1', 'p2', 'p3', 'p4'] } });
+  });
+
+  it('asks nothing when skins are mandatory or off', async () => {
+    const c = await setup();
+    await skins(c, { participation: 'everyone' });
+    await expect(start(c)).resolves.toMatchObject({ alreadyLive: false });
+  });
+});
+
+describe('winning and paying out', () => {
+  it('settles holes as scores arrive, splits the pot, and finishes when the round ends', async () => {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+
+    await hole(c, 1, [3, 4, null, null]);
+    let field = (await fieldDoc(c))!;
+    expect(field.holes[0]).toMatchObject({ status: 'open', leaders: ['p1'], waitingOn: 2 });
+    expect(field).toMatchObject({ status: 'provisional', totalSkins: 0 });
+
+    await hole(c, 1, [null, null, 4, 5]);
+    field = (await fieldDoc(c))!;
+    expect(field.holes[0]).toMatchObject({ status: 'won', winnerId: 'p1' });
+    expect((await moneyDoc(c))!).toMatchObject({ entryCents: 1000, potCents: 4000, perSkinCents: 4000 });
+    expect(await nets(c)).toEqual({ p1: 3000, p2: -1000, p3: -1000, p4: -1000 });
+
+    await hole(c, 2, [4, 3, 4, 4]);
+    for (let n = 3; n <= 9; n++) await hole(c, n, [4, 4, 4, 4]);
+    expect(await nets(c)).toEqual({ p1: 1000, p2: 1000, p3: -1000, p4: -1000 });
+
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    field = (await fieldDoc(c))!;
+    expect(field).toMatchObject({ status: 'final', totalSkins: 2, won: { p1: 1, p2: 1 } });
+    expect(field.holes.slice(2).every((h: { status: string }) => h.status === 'tied')).toBe(true);
+  });
+
+  it('uses the strokes from the start in a net game', async () => {
+    const c = await setup();
+    await skins(c, { scoring: 'net' });
+    await everyoneIn(c);
+    await start(c);
+    // p4 gets one stroke a hole, so a 4 is a net 3.
+    await hole(c, 1, [4, 4, 5, 4]);
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ status: 'won', winnerId: 'p4', score: 3 });
+  });
+
+  it('counts only those who are in, and only once they have a score', async () => {
+    const c = await setup();
+    await skins(c);
+    await answer(c, 'p1', true);
+    await answer(c, 'p2', true);
+    await answer(c, 'p3', true);
+    await answer(c, 'p4', false);
+    await start(c);
+    await hole(c, 1, [4, 5, null, 2]); // p4 is out, so their 2 wins nothing
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ status: 'open', leaders: ['p1'], waitingOn: 1 });
+    await markIncomplete(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p3' }, u()); // p3 never showed
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ status: 'won', winnerId: 'p1' });
+    const money = (await moneyDoc(c))!;
+    expect(money.potCents).toBe(2000);
+    expect(Object.keys(money.balances).sort()).toEqual(['p1', 'p2']);
+    expect(money.entrants.p3).toMatchObject({ in: true, counted: false });
+    expect(money.entrants.p4).toMatchObject({ in: false, counted: false });
+  });
+
+  it('keeps the skins of someone who leaves early and their entry in the pot', async () => {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [2, 4, 4, 4]);
+    await hole(c, 2, [null, 3, 4, 4]);
+    expect((await fieldDoc(c))!.holes[1]).toMatchObject({ status: 'open', waitingOn: 1 });
+    await markIncomplete(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p1' }, u());
+    expect((await fieldDoc(c))!.holes[1]).toMatchObject({ status: 'won', winnerId: 'p2' });
+    expect(await nets(c)).toEqual({ p1: 1000, p2: 1000, p3: -1000, p4: -1000 });
+  });
+
+  it('never lets a pickup win', async () => {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await score(c, 'p1', 1, 1, { kind: 'pickup' });
+    await hole(c, 1, [null, 5, 6, 6]);
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ status: 'won', winnerId: 'p2' });
+  });
+
+  it('returns every entry when the round is cancelled', async () => {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [3, 4, 4, 4]);
+    await cancelRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    expect((await fieldDoc(c))!.status).toBe('cancelled');
+    expect(await nets(c)).toEqual({ p1: 0, p2: 0, p3: 0, p4: 0 });
+  });
+
+  it('writes nothing for a round without skins', async () => {
+    const c = await setup();
+    await start(c);
+    await hole(c, 1, [3, 4, 4, 4]);
+    expect(await fieldDoc(c)).toBeUndefined();
+    expect(await moneyDoc(c)).toBeUndefined();
+  });
+});
+
+describe('the lock', () => {
+  it('starts from the first score when nobody presses Start, with the unanswered left out', async () => {
+    const c = await setup();
+    await skins(c);
+    await answer(c, 'p1', true);
+    await answer(c, 'p2', true);
+    const typed = Date.now() + 1;
+    await score(c, 'p1', 1, 4, { clientTime: typed });
+    expect((await roundDoc(c)).skinsLockAt).toBeLessThanOrEqual(Date.now());
+    await hole(c, 1, [null, 5, 3, 3]);
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ status: 'won', winnerId: 'p1' });
+    expect((await moneyDoc(c))!.entrants.p3).toMatchObject({ in: false, source: 'default' });
+  });
+
+  it('or left in, when the organizer chose IN', async () => {
+    const c = await setup();
+    await skins(c, { unanswered: 'in' });
+    await answer(c, 'p4', false);
+    await hole(c, 1, [4, 5, 3, 2]);
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ status: 'won', winnerId: 'p3' });
+    expect((await moneyDoc(c))!.potCents).toBe(3000);
+  });
+
+  it('moves back to when an older score was typed, undoing what a player changed since, and tells them', async () => {
+    const c = await setup();
+    await skins(c);
+    const hourAgo = Date.now() - 3_600_000;
+    await answer(c, 'p1', true, undefined, () => hourAgo - 1000);
+    await answer(c, 'p2', false, undefined, () => hourAgo - 1000);
+    // p2 opts in after scores were already typed on a phone with no signal.
+    await answer(c, 'p2', true, undefined, () => hourAgo + 60_000);
+    await start(c, { p3: false, p4: false });
+    expect((await moneyDoc(c))).toBeUndefined();
+    await score(c, 'p1', 1, 4, { clientTime: hourAgo });
+    expect((await roundDoc(c)).skinsLockAt).toBe(hourAgo);
+    expect((await moneyDoc(c))!.entrants.p2).toMatchObject({ in: false });
+    const [event] = await events(c, 'skins_answer_voided');
+    expect(event).toMatchObject({ level: 'affected', targetPlayerId: 'p2', data: { in: false } });
+    // The organizer's Start-screen answers stand.
+    expect((await moneyDoc(c))!.entrants.p3).toMatchObject({ in: false, source: 'admin' });
+  });
+
+  it('also tells a player whose late answer is undone when that old score starts the round', async () => {
+    const c = await setup();
+    await skins(c);
+    const hourAgo = Date.now() - 3_600_000;
+    await answer(c, 'p1', true, undefined, () => hourAgo - 1000);
+    await answer(c, 'p2', true, undefined, () => hourAgo + 60_000);
+    await score(c, 'p1', 1, 4, { clientTime: hourAgo });
+    expect((await moneyDoc(c))!.entrants.p2).toMatchObject({ in: false });
+    expect(await events(c, 'skins_answer_voided')).toHaveLength(1);
+  });
+
+  it('keeps out someone who joins after play starts in a choose game', async () => {
+    const c = await setup({ groups: null });
+    await skins(c, { unanswered: 'in' });
+    await start(c, { org: false, p1: true, p2: true, p3: true, p4: true });
+    await joinTournament(db, 'late', { inviteCode: c.inviteCode }, u());
+    const g = await setGroups(db, 'org', { tournamentId: c.tid, roundId: c.rid, groups: [{ playerIds: ['p1', 'p2', 'p3', 'p4'] }, { playerIds: ['late'] }] as never }, u());
+    c.groupOf = { p1: g.groups[0].id, p2: g.groups[0].id, p3: g.groups[0].id, p4: g.groups[0].id, late: g.groups[1].id };
+    await hole(c, 1, [4, 5, 5, 5]);
+    await score(c, 'late', 1, 2);
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ winnerId: 'p1' });
+    expect((await moneyDoc(c))!.entrants.late).toMatchObject({ in: false, counted: false });
+  });
+});
+
+describe('handicaps and tees', () => {
+  it('ignores a later handicap change and keeps the tee from the first score', async () => {
+    const c = await setup();
+    await skins(c, { scoring: 'net' });
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [4, 4, 5, 4]);
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ status: 'won', winnerId: 'p4' });
+    await setPlayingHandicap(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p4', handicap: 0, reason: 'Wrong index' }, u());
+    // A player cannot switch tees once they have scored; if the organizer changes one to a tee worth ten more strokes,
+    // skins still use the tee from the first score.
+    await setRoundPlayers(db, 'org', { tournamentId: c.tid, roundId: c.rid, players: [{ playerId: 'p1', teeId: 'gold', table: 'men' }] } as never, u());
+    await hole(c, 2, [4, 4, 5, 4]);
+    expect((await fieldDoc(c))!.holes[0]).toMatchObject({ winnerId: 'p4' });
+    expect((await fieldDoc(c))!.holes[1]).toMatchObject({ status: 'won', winnerId: 'p4', score: 3 });
+    expect((await moneyDoc(c))!.handicaps.p1).toMatchObject({ teeId: 'blue', playing: 0 });
+  });
+
+  it('never lets an organizer change their own handicap once play has started', async () => {
+    const c = await setup();
+    // Before the start the organizer can set their own.
+    await assignTournamentPlayer(db, 'org', { tournamentId: c.tid, playerId: 'org', handicap: 8 }, u());
+    await start(c);
+    await expect(
+      assignTournamentPlayer(db, 'org', { tournamentId: c.tid, playerId: 'org', handicap: 18 }, u()),
+    ).rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(
+      setPlayingHandicap(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'org', handicap: 18, reason: 'x' }, u()),
+    ).rejects.toMatchObject({ code: 'permission-denied' });
+    // Someone else's is fine.
+    await assignTournamentPlayer(db, 'org', { tournamentId: c.tid, playerId: 'p1', handicap: 3 }, u());
+  });
+});
+
+describe('corrections', () => {
+  async function played() {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [3, 4, 4, 4]);
+    for (let n = 2; n <= 9; n++) await hole(c, n, [4, 4, 4, 4]);
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    return c;
+  }
+
+  it('says what a correction moved', async () => {
+    const c = await played();
+    await correctScore(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p2', hole: 1, strokes: 2, reason: 'Marked the wrong hole' }, u());
+    const [event] = await events(c, 'score_corrected');
+    expect(event.data.skins).toEqual({ holes: [{ hole: 1, from: 'p1', to: 'p2' }], money: { p1: -4000, p2: 4000 } });
+    expect((await fieldDoc(c))!.won).toEqual({ p2: 1 });
+    expect(await nets(c)).toEqual({ p1: -1000, p2: 3000, p3: -1000, p4: -1000 });
+  });
+
+  it('leaves the skins part out when nothing moved', async () => {
+    const c = await played();
+    await correctScore(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p2', hole: 1, strokes: 5, reason: 'Recount' }, u());
+    const [event] = await events(c, 'score_corrected');
+    expect(event.data.skins).toBeUndefined();
+  });
+
+  it('puts an organizer who changes their own score on blast', async () => {
+    const c = await setup({ groups: [['p1', 'p2'], ['p3', 'p4']] });
+    await assignCoAdmin(db, 'org', { tournamentId: c.tid, playerId: 'p2' }, u());
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [3, 4, 4, 4]);
+    const own = { tournamentId: c.tid, roundId: c.rid, playerId: 'p2', hole: 1, strokes: 2 };
+    await expect(correctScore(db, 'p2', own, u())).rejects.toMatchObject({ code: 'invalid-argument' }); // reason required
+    await correctScore(db, 'p2', { ...own, reason: 'Marked the wrong hole' }, u());
+    const [event] = await events(c, 'own_score_corrected');
+    expect(event).toMatchObject({
+      level: 'all',
+      category: 'essentials',
+      actorId: 'p2',
+      targetPlayerId: 'p2',
+      data: { flagged: true, reason: 'Marked the wrong hole', skins: { money: { p1: -4000, p2: 4000 } } },
+    });
+    expect(await events(c, 'score_corrected')).toHaveLength(0);
+  });
+});

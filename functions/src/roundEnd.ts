@@ -9,6 +9,7 @@ import { MAX_REASON_LENGTH, MAX_STROKES } from './limits';
 import { playRange } from './roundRules';
 import { ROUND_STATUS } from './rounds';
 import { maxScoreFor, pickupValue, REJECTION_REASONS } from './scoreRules';
+import { evaluateSkins, readSkinsData, skinsImpact, SkinsImpact, skinsSettingsOf } from './skins';
 import { recomputeStandings } from './standings';
 import { callable, UsageTracker } from './usage';
 
@@ -398,7 +399,9 @@ export async function correctScore(
     if (!isLive(round.status) && round.status !== ENDED) {
       throw new HttpsError('failed-precondition', `This round is ${round.status}, so its scores cannot be corrected`);
     }
-    const reason = cleanReason(input.reason, round.status === ENDED);
+    // Changing your own score is allowed, but never quietly: it needs a reason and is announced as such.
+    const ownScore = playerId === uid;
+    const reason = cleanReason(input.reason, ownScore || round.status === ENDED);
     if (!countedHoles(round as never).includes(hole as number)) throw new HttpsError('invalid-argument', REJECTION_REASONS.outOfRange);
 
     const par = round.course?.holes?.[(hole as number) - 1]?.par ?? null;
@@ -412,6 +415,9 @@ export async function correctScore(
     usage.read(groupQuery.size + 1);
     if (groupQuery.empty) throw new HttpsError('failed-precondition', 'That player is not in a group for this round');
     const groupId = groupQuery.docs[0].id;
+
+    const skinsData = skinsSettingsOf(round).enabled ? await readSkinsData(tx, tournamentRef, roundRef, usage) : null;
+    let impact: SkinsImpact | null = null;
 
     const holes = { ...((cardSnap.data()?.holes ?? {}) as Record<string, { strokes: number; kind: string; clientTime: number; id: string }>) };
     const existing = holes[String(hole)];
@@ -439,6 +445,12 @@ export async function correctScore(
       at: FieldValue.serverTimestamp(),
     });
     holes[String(hole)] = { strokes: recorded, kind, clientTime, id };
+    // Who the change moves skins and money between, worked out from the same reads so the notice can say so. Reads
+    // must come before writes, so this happens first.
+    if (skinsData) {
+      const changedCards = new Map(skinsData.cards).set(playerId, { ...cardSnap.data(), holes });
+      impact = skinsImpact(evaluateSkins(skinsData), evaluateSkins({ ...skinsData, cards: changedCards }));
+    }
     tx.set(cardRef, { playerId, holes, thru: Object.keys(holes).length, updatedAt: FieldValue.serverTimestamp() });
     usage.wrote(2);
     const amended = amendedFields(round);
@@ -447,12 +459,22 @@ export async function correctScore(
       usage.wrote();
     }
     logActivity(tx, tournamentRef, usage, {
-      type: 'score_corrected',
+      type: ownScore ? 'own_score_corrected' : 'score_corrected',
       actorId: uid,
       level: 'all',
       targetPlayerId: playerId,
       changes: { [`hole${hole}`]: { from: previous ? previous.strokes : null, to: recorded } },
-      data: { roundId, number: round.number ?? null, hole, kind, previousKind: previous?.kind ?? null, reason, afterEnd: round.status === ENDED },
+      data: {
+        roundId,
+        number: round.number ?? null,
+        hole,
+        kind,
+        previousKind: previous?.kind ?? null,
+        reason,
+        afterEnd: round.status === ENDED,
+        ...(ownScore ? { flagged: true } : {}),
+        ...(impact ? { skins: impact } : {}),
+      },
     });
     return { changed: true, strokes: recorded, previous };
   });
@@ -499,7 +521,12 @@ export async function setPlayingHandicap(db: Firestore, uid: string, input: SetP
     if (!isLive(round.status) && round.status !== ENDED) {
       throw new HttpsError('failed-precondition', `This round is ${round.status}: change the handicap on the roster before it starts`);
     }
-    const reason = cleanReason(input.reason, round.status === ENDED);
+    // Nobody gives themselves strokes: once play has started another organizer has to do it, with a reason. Skins
+    // are not affected either way (they keep the handicaps from the start of the round).
+    if (playerId === uid) {
+      throw new HttpsError('permission-denied', 'You cannot change your own handicap once play has started. Another organizer has to do it.');
+    }
+    const reason = cleanReason(input.reason, true);
     const member = await tx.get(tournamentRef.collection('players').doc(playerId));
     usage.read();
     if (!member.exists) throw new HttpsError('not-found', 'That player is not in this tournament');

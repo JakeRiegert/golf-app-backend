@@ -56,10 +56,11 @@ describe('createRound and updateRound', { timeout: 60_000 }, () => {
       tournamentId: trip.tournamentId,
       roundId: round.id,
       scoring: { handicapMode: 'gross', maxScore: { mode: 'fixed', value: 8 } },
-      skins: { enabled: true, mode: 'potSplit', value: 20 },
     });
     expect(updated.scoring).toMatchObject({ handicapMode: 'gross', maxScore: { mode: 'fixed', value: 8 } });
-    expect(updated.skins).toMatchObject({ enabled: true, mode: 'potSplit', value: 20 });
+    // Skins have their own call (setRoundSkins), so they cannot be slipped in here.
+    expect(updated.skins).toMatchObject({ enabled: false });
+    await refused(trip.organizer, 'updateRound', { tournamentId: trip.tournamentId, roundId: round.id, skins: { enabled: true } }, 'INVALID_ARGUMENT');
 
     const base = { tournamentId: trip.tournamentId, roundId: round.id };
     await refused(trip.organizer, 'updateRound', { ...base, holesPlanned: 12 }, 'INVALID_ARGUMENT');

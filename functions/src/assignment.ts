@@ -80,6 +80,10 @@ export async function assignTournamentPlayer(
     if (!member.exists) {
       throw new HttpsError('not-found', 'That player is not on this tournament\'s roster');
     }
+    // Nobody gives themselves strokes: after the start another organizer has to change an organizer's handicap.
+    if (tournament.startedAt && playerId === uid && handicap !== undefined && (member.data()?.handicap ?? null) !== handicap) {
+      throw new HttpsError('permission-denied', 'You cannot change your own handicap once play has started. Another organizer has to do it.');
+    }
     let teamName: string | null = null;
     if (typeof teamId === 'string') {
       const team = await tx.get(tournamentRef.collection('teams').doc(teamId));

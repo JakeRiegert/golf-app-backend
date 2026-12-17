@@ -14,6 +14,8 @@ const CALLABLES = [
   'finishCard',
   'followTournament',
   'rebuildRecap',
+  'setRoundSkins',
+  'setSkinsEntry',
   'getCourse',
   'searchCourses',
   'markIncomplete',

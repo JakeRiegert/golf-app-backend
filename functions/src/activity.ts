@@ -49,6 +49,10 @@ export const ACTIVITY_TYPES = [
   'card_incomplete',
   'card_marked_incomplete',
   'late_score_added',
+  'own_score_corrected',
+  'skins_settings_changed',
+  'skins_entry_set',
+  'skins_answer_voided',
 ] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
@@ -88,6 +92,11 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   card_incomplete: 'scoring',
   card_marked_incomplete: 'scoring',
   late_score_added: 'scoring',
+  // An organizer changing their own score is something everyone should notice.
+  own_score_corrected: 'essentials',
+  skins_settings_changed: 'changes',
+  skins_entry_set: 'changes',
+  skins_answer_voided: 'changes',
 };
 
 // What each kind of event means, in plain words for the feed and the help pages. A test fails if a type
@@ -118,6 +127,10 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   card_incomplete: 'A group finished its card with holes missing. Only organizers see this, so they can fix it.',
   card_marked_incomplete: "The organizer marked a player's card incomplete, or cleared that mark. Incomplete cards have no final position.",
   late_score_added: 'A score typed before the round ended reached the server afterwards and was added. The organizer will check it.',
+  own_score_corrected: 'An organizer changed their OWN score. The old and new scores, the reason and any skins or money it moved are shown.',
+  skins_settings_changed: "A round's skins were turned on, off or changed. If the terms changed, everyone answers in or out again.",
+  skins_entry_set: 'The organizer answered in or out of skins for a player.',
+  skins_answer_voided: 'A score typed earlier arrived late, so a skins answer given after it no longer counts.',
 };
 
 export interface ActivityInput {

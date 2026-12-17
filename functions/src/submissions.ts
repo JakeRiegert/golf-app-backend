@@ -6,6 +6,8 @@ import { getDb } from './firestore';
 import { planLateScoreNotice } from './roundEnd';
 import { planRoundStart } from './roundStart';
 import { ROUND_STATUS } from './rounds';
+import { planEarlierLock } from './skins';
+import { lockTimeFor } from './skinsRules';
 import {
   CLOCK_SKEW_ALLOWANCE_MS,
   Decision,
@@ -144,6 +146,14 @@ export async function processSubmission(
     // person, see roundEnd.ts), so a late score never moves the leaderboard silently.
     const lateNotice = decision.outcome === 'accepted_late' ? await planLateScoreNotice(tx, tournamentRef, roundId, fields.enteredBy, usage) : null;
 
+    // Skins lock at the time the first score was typed, so a score that was typed earlier than the current lock and
+    // is only arriving now moves it back (skins.ts).
+    const lockAtMs = lockTimeFor(clientTime, now);
+    const earlierLock =
+      decision.outcome !== 'rejected' && !starts && round
+        ? await planEarlierLock(tx, tournamentRef, roundRef, round, lockAtMs, usage)
+        : null;
+
     if (decision.outcome === 'rejected') {
       tx.update(submissionRef, {
         outcome: 'rejected',
@@ -153,7 +163,8 @@ export async function processSubmission(
       });
       usage.wrote();
     } else {
-      startPlan?.apply(fields.enteredBy, true);
+      startPlan?.apply(fields.enteredBy, true, lockAtMs);
+      earlierLock?.apply(fields.enteredBy);
       lateNotice?.apply(fields.playerId, fields.hole);
       // A pickup is recorded as the round's maximum for the hole, and the phone's own number is kept beside it.
       const pickup = fields.kind === 'pickup' ? pickupValue(round!.scoring, round!.course?.holes[fields.hole - 1]?.par ?? null) : null;

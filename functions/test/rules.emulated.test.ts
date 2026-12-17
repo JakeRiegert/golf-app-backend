@@ -85,6 +85,10 @@ beforeEach(async () => {
       await setDoc(doc(round, 'recap', 'summary'), { version: 1 });
       await setDoc(doc(round, 'recap', 'hole_1'), { version: 1, hole: 1 });
       await setDoc(doc(round, 'recap', 'player_mem'), { version: 1, playerId: 'mem' });
+      await setDoc(doc(round, 'skins', 'field'), { game: 'field', holes: [] });
+      await setDoc(doc(round, 'skins', 'fieldMoney'), { potCents: 2000 });
+      await setDoc(doc(round, 'skinsEntries', 'mem'), { playerId: 'mem', in: true });
+      await setDoc(doc(round, 'private', 'skins'), { entryCents: 1000 });
       await setDoc(doc(db, 'tournaments', tid, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
       await setDoc(doc(round, 'submissions', 'sub1'), { playerId: 'mem', hole: 1, strokes: 4, enteredBy: 'mem' });
       await setDoc(doc(round, 'submissions', 'sub-other'), { playerId: 'mem', hole: 2, strokes: 5, enteredBy: 'other' });
@@ -198,6 +202,28 @@ describe('rounds and groups', () => {
 // Disputes do not exist as readable data yet. Each kind of round data is opened by the build step that creates
 // it, with its own allow and deny tests; until then no client can read or write it, whoever they are. (When one
 // opens, move its lines out of this test.)
+describe('skins', () => {
+  const path = (tid: string, sub: string, id: string) => ['tournaments', tid, 'rounds', 'r1', sub, id] as const;
+  const money = [['skins', 'fieldMoney'], ['skinsEntries', 'mem'], ['private', 'skins']] as const;
+
+  it('shows who won to everyone who can see the tournament, spectators of a public one included', async () => {
+    for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t1', 'skins', 'field'))));
+    await assertSucceeds(getDoc(doc(as('stranger'), ...path('t2', 'skins', 'field'))));
+    await assertFails(getDoc(doc(as('stranger'), ...path('t1', 'skins', 'field'))));
+    await assertFails(getDoc(doc(anon(), ...path('t2', 'skins', 'field'))));
+  });
+
+  it('keeps the money to the roster and the admins, and lets nobody write it', async () => {
+    for (const [sub, id] of money) {
+      for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t2', sub, id))));
+      await assertFails(getDoc(doc(as('stranger'), ...path('t2', sub, id))));
+      await assertFails(getDoc(doc(anon(), ...path('t2', sub, id))));
+      await assertFails(getDoc(doc(as('mem'), ...path('t3', sub, id)))); // suspended
+      await assertFails(setDoc(doc(as('org'), ...path('t1', sub, id)), { hacked: true }));
+    }
+  });
+});
+
 describe('the round recap', () => {
   const path = (tid: string, id: string) => ['tournaments', tid, 'rounds', 'r1', 'recap', id] as const;
 

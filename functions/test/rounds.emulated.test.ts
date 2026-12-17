@@ -79,7 +79,7 @@ describe('createRound', () => {
       courseSource: null,
       formats: [{ formatId: 'strokePlay', config: {} }],
       scoring: { handicapMode: 'net', maxScore: { mode: 'doublePar', value: null }, tiebreak: null },
-      skins: { enabled: false, mode: 'perSkin', value: null, carryover: false },
+      skins: { enabled: false, participation: 'choose', unanswered: 'out', scoring: 'net' },
     });
     const stored = (await roundDoc(tid, round.id))!;
     expect(stored.createdBy).toBe('org1');
@@ -288,8 +288,8 @@ describe('updateRound', () => {
       expect(err.code, JSON.stringify(change)).toBe('failed-precondition');
       expect(err.message).toContain('score has been entered');
     }
-    const ok = await updateRound(db, 'org1', { tournamentId: tid, roundId: rid, skins: { enabled: true, value: 5 } }, u());
-    expect(ok.skins).toMatchObject({ enabled: true, value: 5 });
+    const ok = await updateRound(db, 'org1', { tournamentId: tid, roundId: rid, name: 'Final day' }, u());
+    expect(ok.name).toBe('Final day');
   });
 
   it('revalidates what depends on the holes played when they change', async () => {

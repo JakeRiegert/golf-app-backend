@@ -5,6 +5,7 @@ import { logActivity } from './activity';
 import { assertAdmin, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
 import { ROUND_STATUS } from './rounds';
+import { planSkinsStart } from './skins';
 import { callable, UsageTracker } from './usage';
 
 // Starting a round: scheduled -> live (docs/rounds-data-model.md, sections 2.1 and 4).
@@ -26,19 +27,27 @@ export async function planRoundStart(
   roundRef: DocumentReference,
   round: DocumentData,
   usage: UsageTracker,
-): Promise<{ apply: (actorId: string, auto: boolean) => void }> {
+  // The Start button requires every skins answer (the organizer may give the missing ones); a first score does not.
+  skinsOptions: { requireAll: boolean; answers?: Record<string, boolean> } = { requireAll: false },
+): Promise<{ apply: (actorId: string, auto: boolean, lockAtMs?: number) => void }> {
   const roster = await tx.get(tournamentRef.collection('players'));
   usage.read(roster.size);
   const playingHandicaps: Record<string, number> = {};
+  const eligible = new Map<string, number | null>();
   for (const entry of roster.docs) {
     const data = entry.data();
     if (data.withdrawn === true) continue;
+    eligible.set(entry.id, typeof data.handicap === 'number' ? data.handicap : null);
     if (typeof data.handicap === 'number') playingHandicaps[entry.id] = data.handicap;
   }
 
+  const skins = await planSkinsStart(tx, tournamentRef, roundRef, round, eligible, skinsOptions, usage);
+
   return {
-    apply(actorId: string, auto: boolean) {
+    apply(actorId: string, auto: boolean, lockAtMs: number = Date.now()) {
+      const skinsFields = skins.apply(actorId, lockAtMs);
       tx.update(roundRef, {
+        ...skinsFields,
         status: ROUND_STATUS.LIVE,
         startedAt: FieldValue.serverTimestamp(),
         playingHandicaps,
@@ -63,6 +72,18 @@ export async function planRoundStart(
 export interface StartRoundInput {
   tournamentId?: string;
   roundId?: string;
+  // The organizer's answers for players who have not answered for skins: { uid: true (in) | false (out) }.
+  skinsAnswers?: Record<string, boolean>;
+}
+
+function cleanSkinsAnswers(value: unknown): Record<string, boolean> | undefined {
+  if (value === undefined || value === null) return undefined;
+  const entries = typeof value === 'object' && !Array.isArray(value) ? Object.entries(value as Record<string, unknown>) : null;
+  if (!entries || entries.length > 400 || entries.some(([, v]) => typeof v !== 'boolean')) {
+    throw new HttpsError('invalid-argument', 'skinsAnswers must be a map of player id to true (in) or false (out)');
+  }
+  for (const [id] of entries) requireId('skinsAnswers player id', id);
+  return Object.fromEntries(entries) as Record<string, boolean>;
 }
 
 export interface StartedRound {
@@ -74,6 +95,7 @@ export interface StartedRound {
 export async function startRound(db: Firestore, uid: string, input: StartRoundInput, usage: UsageTracker): Promise<StartedRound> {
   const tournamentId = requireTournamentId(input.tournamentId);
   const roundId = requireId('roundId', input.roundId);
+  const answers = cleanSkinsAnswers(input.skinsAnswers);
   usage.forTournament(tournamentId);
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
@@ -88,7 +110,7 @@ export async function startRound(db: Firestore, uid: string, input: StartRoundIn
     if (round.status !== ROUND_STATUS.SCHEDULED) {
       throw new HttpsError('failed-precondition', `This round is ${round.status} and cannot be started`);
     }
-    const plan = await planRoundStart(tx, tournamentRef, tournament, roundRef, round, usage);
+    const plan = await planRoundStart(tx, tournamentRef, tournament, roundRef, round, usage, { requireAll: true, answers });
     plan.apply(uid, false);
     return { roundId, alreadyLive: false };
   });

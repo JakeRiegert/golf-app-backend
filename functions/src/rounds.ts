@@ -16,19 +16,17 @@ import {
   cleanRoundName,
   cleanScoring,
   cleanSkippedHoles,
-  cleanSkins,
   cleanTimeZone,
   Course,
   courseSummary,
   DEFAULT_FORMATS,
   DEFAULT_SCORING,
-  DEFAULT_SKINS,
   playRange,
   RoundFormat,
   sameValue,
   Scoring,
-  Skins,
 } from './roundRules';
+import { RoundSkins, SKINS_OFF, skinsSettingsOf } from './skins';
 import { cleanDate } from './tournaments';
 import { callable, UsageTracker } from './usage';
 
@@ -62,7 +60,6 @@ export interface RoundSettings {
   defaultTeeId?: string | null;
   formats?: RoundFormat[];
   scoring?: Partial<Scoring>;
-  skins?: Partial<Skins>;
   // A round dated outside the tournament's start and end dates is refused unless the admin agrees to move
   // those dates to include it.
   extendTournamentDates?: boolean;
@@ -96,7 +93,8 @@ export interface RoundView {
   defaultTeeId: string | null;
   formats: RoundFormat[];
   scoring: Scoring;
-  skins: Skins;
+  // Set with setRoundSkins; the entry amount is kept apart, so it is not here.
+  skins: RoundSkins;
 }
 
 const SETTING_KEYS = [
@@ -112,7 +110,6 @@ const SETTING_KEYS = [
   'defaultTeeId',
   'formats',
   'scoring',
-  'skins',
   'extendTournamentDates',
 ];
 
@@ -140,7 +137,7 @@ function toView(id: string, data: DocumentData): RoundView {
     defaultTeeId: data.defaultTeeId ?? null,
     formats: data.formats,
     scoring: data.scoring,
-    skins: data.skins,
+    skins: skinsSettingsOf(data),
   };
 }
 
@@ -233,7 +230,6 @@ export async function createRound(
     const formats = input.formats === undefined ? DEFAULT_FORMATS : cleanFormats(input.formats);
     const defaultScoring = (tournament.defaultScoring as Scoring | null | undefined) ?? DEFAULT_SCORING;
     const scoring = input.scoring === undefined ? defaultScoring : cleanScoring(input.scoring, defaultScoring);
-    const skins = input.skins === undefined ? DEFAULT_SKINS : cleanSkins(input.skins);
     const timeZone = input.timeZone === undefined ? (tournament.timeZone ?? null) : cleanTimeZone(input.timeZone);
     const name = cleanRoundName(input.name);
     const widen = neededDateExtension(tournament, date, input.extendTournamentDates === true);
@@ -257,7 +253,7 @@ export async function createRound(
       defaultTeeId,
       formats,
       scoring,
-      skins,
+      skins: SKINS_OFF,
       createdBy: uid,
       startedAt: null,
       endedAt: null,
@@ -340,12 +336,11 @@ export async function updateRound(
     );
     const formats = input.formats === undefined ? (current.formats as RoundFormat[]) : cleanFormats(input.formats);
     const scoring = input.scoring === undefined ? (current.scoring as Scoring) : cleanScoring(input.scoring, current.scoring as Scoring);
-    const skins = input.skins === undefined ? (current.skins as Skins) : cleanSkins(input.skins);
     const timeZone = input.timeZone === undefined ? (current.timeZone ?? null) : cleanTimeZone(input.timeZone);
     const date = newDate ?? (current.date as string);
     const name = input.name === undefined ? ((current.name as string | null | undefined) ?? null) : cleanRoundName(input.name);
 
-    const next = { name, date, timeZone, holesPlanned, firstHole, maxGroupSize, skippedHoles, course, defaultTeeId, formats, scoring, skins };
+    const next = { name, date, timeZone, holesPlanned, firstHole, maxGroupSize, skippedHoles, course, defaultTeeId, formats, scoring };
     const before = {
       name: current.name ?? null,
       date: current.date,
@@ -359,7 +354,6 @@ export async function updateRound(
       defaultTeeId: current.defaultTeeId ?? null,
       formats: current.formats,
       scoring: current.scoring,
-      skins: current.skins,
     };
     const changed = (Object.keys(next) as (keyof typeof next)[]).filter((key) => !sameValue(next[key], before[key]));
     if (changed.length === 0) return toView(roundId, current);
@@ -495,7 +489,14 @@ export async function deleteRound(
     // Tee picks and check-ins belong to the round too.
     const picks = await tx.get(roundRef.collection('roundPlayers'));
     usage.read(picks.size);
+    const skinsEntries = await tx.get(roundRef.collection('skinsEntries'));
+    usage.read(skinsEntries.size);
 
+    const skinsMoney = skinsSettingsOf(current).enabled ? [roundRef.collection('private').doc('skins')] : [];
+    for (const ref of [...skinsEntries.docs.map((d) => d.ref), ...skinsMoney]) {
+      tx.delete(ref);
+      usage.wrote();
+    }
     for (const group of groups.docs) {
       tx.delete(group.ref);
       usage.wrote();

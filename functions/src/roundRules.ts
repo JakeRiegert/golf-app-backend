@@ -10,7 +10,6 @@ import {
   MAX_STROKES,
   MAX_TEE_SETS,
   MAX_TEES_LENGTH,
-  MAX_WAGER_POT_AMOUNT,
 } from './limits';
 
 // Pure validation and small helpers for rounds and their groups (docs/rounds-data-model.md, sections 2.1
@@ -359,7 +358,7 @@ export function cleanDefaultTee(value: unknown, course: Course | null, explicit:
   return course.tees[0].id;
 }
 
-// ---- formats, scoring and skins --------------------------------------------------------------------
+// ---- formats and scoring -----------------------------------------------------------------------
 
 export interface RoundFormat {
   formatId: string;
@@ -430,35 +429,6 @@ export function cleanScoring(value: unknown, base: Scoring = DEFAULT_SCORING): S
     maxScore: { mode: mode as 'doublePar' | 'doubleBogey' | 'fixed' | 'none', value: maxValue },
     tiebreak: tiebreak as 'countback' | null,
   };
-}
-
-export interface Skins {
-  enabled: boolean;
-  mode: 'perSkin' | 'potSplit';
-  value: number | null;
-  carryover: boolean;
-}
-
-export const DEFAULT_SKINS: Skins = { enabled: false, mode: 'perSkin', value: null, carryover: false };
-
-// Stored now, computed later (skins arrive after the stroke-play leaderboard).
-export function cleanSkins(value: unknown): Skins {
-  if (!isPlainObject(value)) return bad('skins must be an object');
-  onlyKeys('skins', value, ['enabled', 'mode', 'value', 'carryover']);
-  const enabled = value.enabled ?? DEFAULT_SKINS.enabled;
-  if (typeof enabled !== 'boolean') bad('skins.enabled must be true or false');
-  const mode = value.mode ?? DEFAULT_SKINS.mode;
-  if (mode !== 'perSkin' && mode !== 'potSplit') bad("skins.mode must be 'perSkin' or 'potSplit'");
-  let amount: number | null = null;
-  if (value.value !== undefined && value.value !== null) {
-    if (typeof value.value !== 'number' || !Number.isFinite(value.value) || value.value < 0 || value.value > MAX_WAGER_POT_AMOUNT) {
-      bad(`skins.value must be a number from 0 to ${MAX_WAGER_POT_AMOUNT}`);
-    }
-    amount = Math.round((value.value as number) * 100) / 100;
-  }
-  const carryover = value.carryover ?? DEFAULT_SKINS.carryover;
-  if (typeof carryover !== 'boolean') bad('skins.carryover must be true or false');
-  return { enabled: enabled as boolean, mode: mode as 'perSkin' | 'potSplit', value: amount, carryover: carryover as boolean };
 }
 
 // ---- groups ----------------------------------------------------------------------------------------

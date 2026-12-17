@@ -3,6 +3,7 @@ import { DocumentData, FieldValue, Firestore } from 'firebase-admin/firestore';
 import { buildHoleTable, NET_ALLOWANCE, playingHandicap, resolveTee } from './golfRules';
 import { refreshRoundRecapSafely } from './recap';
 import { Course, parForTable, playRange, RatingTable } from './roundRules';
+import { refreshSkinsSafely, skinsSettingsOf } from './skins';
 import { PlayerLine, strokePlayStandings } from './strokePlay';
 import { refreshTournamentStandings } from './tournamentStandings';
 import { UsageTracker } from './usage';
@@ -195,6 +196,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   // The tournament leaderboard adds the rounds up, so it is rebuilt after every round rebuild (also when this one was
   // already up to date: an earlier run may have failed after writing the round but before the tournament).
   await refreshTournamentStandings(db, tournamentId, usage);
+  if (skinsSettingsOf(round).enabled) await refreshSkinsSafely(db, tournamentId, roundId, usage);
   // An ended round gets its recap built (and rebuilt after every admin correction); it skips itself when up to date.
   if (round.status === 'finalized') await refreshRoundRecapSafely(db, tournamentId, roundId, usage);
   return { written, ...(written ? {} : { skipped: 'upToDate' as const }), rows: rows.length, docsRead };
