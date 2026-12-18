@@ -59,6 +59,7 @@ beforeEach(async () => {
       ['t2', tournament({ visibility: 'public' })],
       ['t3', tournament({ status: 'suspended' })],
       ['t4', tournament({ visibility: 'public', status: 'suspended' })],
+      ['t5', tournament({ visibility: 'public', skinsMoneyPublic: true })],
     ];
     for (const [tid, data] of seeds) {
       await setDoc(doc(db, 'tournaments', tid), data);
@@ -89,6 +90,8 @@ beforeEach(async () => {
       await setDoc(doc(round, 'skins', 'fieldMoney'), { potCents: 2000 });
       await setDoc(doc(round, 'skinsEntries', 'mem'), { playerId: 'mem', in: true });
       await setDoc(doc(round, 'private', 'skins'), { entryCents: 1000 });
+      await setDoc(doc(db, 'tournaments', tid, 'skinsBoard', 'current'), { final: true, transfers: [] });
+      await setDoc(doc(db, 'tournaments', tid, 'skinsPayments', 'pay1'), { fromId: 'mem', toId: 'org', cents: 1000 });
       await setDoc(doc(db, 'tournaments', tid, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
       await setDoc(doc(round, 'submissions', 'sub1'), { playerId: 'mem', hole: 1, strokes: 4, enteredBy: 'mem' });
       await setDoc(doc(round, 'submissions', 'sub-other'), { playerId: 'mem', hole: 2, strokes: 5, enteredBy: 'other' });
@@ -221,6 +224,32 @@ describe('skins', () => {
       await assertFails(getDoc(doc(as('mem'), ...path('t3', sub, id)))); // suspended
       await assertFails(setDoc(doc(as('org'), ...path('t1', sub, id)), { hacked: true }));
     }
+  });
+});
+
+describe('the skins money board', () => {
+  const docs = (tid: string) => [
+    ['tournaments', tid, 'skinsBoard', 'current'],
+    ['tournaments', tid, 'skinsPayments', 'pay1'],
+  ] as const;
+
+  it('is for the roster and the admins, and for spectators only when the organizer has turned it on', async () => {
+    for (const path of docs('t2')) {
+      for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path)));
+      await assertFails(getDoc(doc(as('stranger'), ...path)));
+      await assertFails(getDoc(doc(anon(), ...path)));
+    }
+    for (const path of docs('t5')) {
+      await assertSucceeds(getDoc(doc(as('stranger'), ...path)));
+      await assertFails(getDoc(doc(anon(), ...path)));
+    }
+    for (const path of docs('t1')) await assertFails(getDoc(doc(as('stranger'), ...path)));
+  });
+
+  it('stays closed while the tournament is suspended, and nobody can write it', async () => {
+    for (const path of docs('t3')) await assertFails(getDoc(doc(as('mem'), ...path)));
+    for (const path of docs('t4')) await assertFails(getDoc(doc(as('stranger'), ...path)));
+    for (const path of docs('t1')) await assertFails(setDoc(doc(as('org'), ...path), { hacked: true }));
   });
 });
 
@@ -484,7 +513,7 @@ describe('my tournaments (collection-group query on roster entries)', () => {
 
   it('a player can list their own roster entries across tournaments, including suspended ones', async () => {
     const snap = await assertSucceeds(mine(as('mem'), 'mem'));
-    expect(snap.docs.map((d) => d.ref.parent.parent?.id).sort()).toEqual(['t1', 't2', 't3', 't4']);
+    expect(snap.docs.map((d) => d.ref.parent.parent?.id).sort()).toEqual(['t1', 't2', 't3', 't4', 't5']);
   });
 
   it("cannot list someone else's entries", async () => {

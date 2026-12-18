@@ -19,6 +19,7 @@ import {
   SkinsSettings,
   splitEntryPot,
 } from './skinsRules';
+import { refreshSkinsBoardSafely } from './skinsBoard';
 import { callable, UsageTracker } from './usage';
 
 // Field skins (docs/skins-design.md). One pot per round.
@@ -255,7 +256,7 @@ export function skinsImpact(before: SkinsEvaluation, after: SkinsEvaluation): Sk
 // as an error (so it reaches error reporting) and the next change rebuilds them.
 export async function refreshSkinsSafely(db: Firestore, tournamentId: string, roundId: string, usage: UsageTracker): Promise<void> {
   try {
-    await refreshSkins(db, tournamentId, roundId, usage);
+    if (await refreshSkins(db, tournamentId, roundId, usage)) await refreshSkinsBoardSafely(db, tournamentId, usage);
   } catch (error) {
     logger.error('skins_failed', { event: 'skins_failed', tournamentId, roundId, error: String(error) });
   }
@@ -475,7 +476,9 @@ export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundS
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
   const configRef = roundRef.collection('private').doc('skins');
 
-  return db.runTransaction(async (tx) => {
+  let changed = false;
+  const view = await db.runTransaction(async (tx) => {
+    changed = false;
     await assertAdmin(tx, tournamentRef, uid, usage);
     const [roundSnap, configSnap, entries] = await Promise.all([
       tx.get(roundRef),
@@ -525,6 +528,7 @@ export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundS
     };
     if (unchanged || (!before.enabled && !next.enabled)) return view;
 
+    changed = true;
     tx.update(roundRef, { skins: next, updatedAt: FieldValue.serverTimestamp() });
     if (cents === null) tx.delete(configRef);
     else tx.set(configRef, { entryCents: cents, updatedAt: FieldValue.serverTimestamp() });
@@ -550,6 +554,9 @@ export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundS
     });
     return view;
   });
+  // A round with skins is one more to wait for before the tournament can be settled.
+  if (changed) await refreshSkinsBoardSafely(db, tournamentId, usage);
+  return view;
 }
 
 // ---- in or out ---------------------------------------------------------------------------------------------

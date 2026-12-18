@@ -11,6 +11,7 @@ import { setRoundPlayers } from '../src/roundPlayers';
 import { createRound, deleteRound } from '../src/rounds';
 import { startRound } from '../src/roundStart';
 import { setRoundSkins, setSkinsEntry } from '../src/skins';
+import { markSkinsPayment, setSkinsMoneyVisibility, undoSkinsPayment } from '../src/skinsBoard';
 import { recomputeStandings } from '../src/standings';
 import { processSubmission } from '../src/submissions';
 import { createTournament } from '../src/tournaments';
@@ -503,5 +504,151 @@ describe('corrections', () => {
       data: { flagged: true, reason: 'Marked the wrong hole', skins: { money: { p1: -4000, p2: 4000 } } },
     });
     expect(await events(c, 'score_corrected')).toHaveLength(0);
+  });
+});
+
+describe('settling up', () => {
+  const board = async (c: Ctx) => (await tournamentRef(c).collection('skinsBoard').doc('current').get()).data();
+  const owes = (b: { transfers: { fromId: string; toId: string; cents: number }[] } | undefined) =>
+    b!.transfers.map((t) => `${t.fromId}>${t.toId}:${t.cents}`).sort();
+  const pay = (c: Ctx, uid: string, fromId: string, toId: string, cents?: number) =>
+    markSkinsPayment(db, uid, { tournamentId: c.tid, fromId, toId, ...(cents === undefined ? {} : { cents }) }, u());
+
+  // One ended round: p1 won the only skin, the pot of $40 is theirs.
+  async function oneRound() {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [3, 4, 4, 4]);
+    for (let n = 2; n <= 9; n++) await hole(c, n, [4, 4, 4, 4]);
+    return c;
+  }
+
+  // A second round for the same four players (ended, with p2 winning the only skin).
+  async function secondRound(c: Ctx): Promise<Ctx> {
+    const round = await createRound(db, 'org', { tournamentId: c.tid, date: '2026-11-15', holesPlanned: 9, course: course as never }, u());
+    const set = await setGroups(db, 'org', { tournamentId: c.tid, roundId: round.id, groups: [{ playerIds: ['p1', 'p2'] }, { playerIds: ['p3', 'p4'] }] as never }, u());
+    const groupOf = Object.fromEntries(set.groups.flatMap((g, i) => [['p1', 'p2'], ['p3', 'p4']][i].map((p) => [p, g.id])));
+    return { ...c, rid: round.id, groupOf };
+  }
+
+  it('shows running balances while play goes on, and lists who would pay whom', async () => {
+    const c = await oneRound();
+    const b = (await board(c))!;
+    expect(b).toMatchObject({ final: false, openRounds: 1 });
+    expect(b.players.p1).toMatchObject({ net: 3000, balance: 3000 });
+    expect(owes(b)).toEqual(['p2>p1:1000', 'p3>p1:1000', 'p4>p1:1000']);
+    expect(b.rounds).toHaveLength(1);
+    expect(b.rounds[0]).toMatchObject({ number: 1, status: 'live', potCents: 4000 });
+  });
+
+  it('is final once the round has ended, and payments can only be marked then', async () => {
+    const c = await oneRound();
+    await expect(pay(c, 'p1', 'p2', 'p1')).rejects.toMatchObject({ code: 'failed-precondition' });
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    expect(await board(c)).toMatchObject({ final: true, openRounds: 0, outstandingCents: 3000 });
+  });
+
+  it('lets the person paid, or an organizer, mark a payment received, and nobody else', async () => {
+    const c = await oneRound();
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    await expect(pay(c, 'p2', 'p2', 'p1')).rejects.toMatchObject({ code: 'permission-denied' }); // the payer
+    await expect(pay(c, 'stranger', 'p2', 'p1')).rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(pay(c, 'org', 'p3', 'p2')).rejects.toMatchObject({ code: 'failed-precondition' }); // not on the list
+    await expect(pay(c, 'org', 'p2', 'p1', 1001)).rejects.toMatchObject({ code: 'invalid-argument' });
+    await expect(pay(c, 'org', 'p2', 'p1', 0)).rejects.toMatchObject({ code: 'invalid-argument' });
+    await pay(c, 'p1', 'p2', 'p1');
+    await pay(c, 'org', 'p3', 'p1');
+    const b = (await board(c))!;
+    expect(owes(b)).toEqual(['p4>p1:1000']);
+    expect(b).toMatchObject({ outstandingCents: 1000, paidCents: 2000 });
+    expect(b.players.p1).toMatchObject({ net: 3000, received: 2000, balance: 1000 });
+    expect(b.payments).toHaveLength(2);
+    expect(b.payments[1]).toMatchObject({ byAdmin: true, markedBy: 'org' });
+    // Marking it twice finds nothing left to pay.
+    await expect(pay(c, 'p1', 'p2', 'p1')).rejects.toMatchObject({ code: 'failed-precondition' });
+    const received = await events(c, 'skins_payment_received');
+    expect(received).toHaveLength(2);
+    expect(received.find((e) => e.targetPlayerId === 'p2')).toMatchObject({ level: 'affected', actorId: 'p1', data: { cents: 1000, toId: 'p1' } });
+  });
+
+  it('takes a part payment and puts a payment back when it is undone', async () => {
+    const c = await oneRound();
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    const part = await pay(c, 'p1', 'p2', 'p1', 400);
+    expect(owes((await board(c))!)).toEqual(['p2>p1:600', 'p3>p1:1000', 'p4>p1:1000']);
+    await expect(undoSkinsPayment(db, 'p3', { tournamentId: c.tid, paymentId: part.paymentId }, u())).rejects.toMatchObject({ code: 'permission-denied' });
+    await undoSkinsPayment(db, 'p1', { tournamentId: c.tid, paymentId: part.paymentId }, u());
+    const b = (await board(c))!;
+    expect(owes(b)).toEqual(['p2>p1:1000', 'p3>p1:1000', 'p4>p1:1000']);
+    expect(b.payments).toEqual([]);
+    await expect(undoSkinsPayment(db, 'p1', { tournamentId: c.tid, paymentId: part.paymentId }, u())).rejects.toMatchObject({ code: 'not-found' });
+    expect(await events(c, 'skins_payment_undone')).toHaveLength(1);
+  });
+
+  it('keeps what was paid when a score is fixed later, and shows the difference as a new payment', async () => {
+    const c = await oneRound();
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    await pay(c, 'p1', 'p2', 'p1');
+    await pay(c, 'p1', 'p3', 'p1');
+    await pay(c, 'p1', 'p4', 'p1');
+    expect((await board(c))!.transfers).toEqual([]);
+    // Hole 1 should have been p2's. p1 had been paid $30 it turns out they did not win, and p2 had paid $10, so p1 now owes p2 $40.
+    await correctScore(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p2', hole: 1, strokes: 2, reason: 'Marked the wrong hole' }, u());
+    const b = (await board(c))!;
+    expect(b.final).toBe(true);
+    expect(b.payments).toHaveLength(3);
+    expect(owes(b)).toEqual(['p1>p2:4000']);
+  });
+
+  it('adds every round up and needs fewer payments than settling each round', async () => {
+    const c = await oneRound();
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    expect((await board(c))!.final).toBe(true);
+    const d = await secondRound(c);
+    // A round with skins that has not been played holds the board open.
+    await skins(d, { participation: 'everyone' });
+    expect(await board(c)).toMatchObject({ final: false, openRounds: 1 });
+    await start(d);
+    await hole(d, 1, [4, 3, 4, 4]);
+    for (let n = 2; n <= 9; n++) await hole(d, n, [4, 4, 4, 4]);
+    await endRound(db, 'org', { tournamentId: d.tid, roundId: d.rid }, u());
+    const b = (await board(c))!;
+    expect(b).toMatchObject({ final: true, openRounds: 0 });
+    expect(b.rounds).toHaveLength(2);
+    // Round one: p1 +30, others -10. Round two: p2 +30, others -10. Together p1 and p2 are +20, p3 and p4 -20.
+    expect(Object.fromEntries(Object.entries(b.players as Record<string, { balance: number }>).map(([k, v]) => [k, v.balance]))).toEqual({
+      p1: 2000,
+      p2: 2000,
+      p3: -2000,
+      p4: -2000,
+    });
+    expect(b.transfers).toHaveLength(2);
+    expect(b.outstandingCents).toBe(4000);
+  }, 90_000);
+
+  it('counts a cancelled round for nothing, and a deleted round not at all', async () => {
+    const c = await oneRound();
+    await cancelRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    expect(await board(c)).toMatchObject({ final: true, transfers: [], outstandingCents: 0 });
+    const d = await secondRound(c);
+    await skins(d, { participation: 'everyone' });
+    expect(await board(c)).toMatchObject({ final: false });
+    await deleteRound(db, 'org', { tournamentId: d.tid, roundId: d.rid }, u());
+    expect(await board(c)).toMatchObject({ final: true });
+  });
+
+  it('lets only an organizer put the money board in front of spectators', async () => {
+    const c = await oneRound();
+    const input = { tournamentId: c.tid, visible: true };
+    await expect(setSkinsMoneyVisibility(db, 'p1', input, u())).rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(setSkinsMoneyVisibility(db, 'org', { tournamentId: c.tid, visible: 'yes' }, u())).rejects.toMatchObject({ code: 'invalid-argument' });
+    expect((await tournamentRef(c).get()).data()!.skinsMoneyPublic).toBeUndefined();
+    await setSkinsMoneyVisibility(db, 'org', input, u());
+    expect((await tournamentRef(c).get()).data()!.skinsMoneyPublic).toBe(true);
+    expect(await events(c, 'skins_money_visibility_changed')).toHaveLength(1);
+    await setSkinsMoneyVisibility(db, 'org', input, u());
+    expect(await events(c, 'skins_money_visibility_changed')).toHaveLength(1);
   });
 });

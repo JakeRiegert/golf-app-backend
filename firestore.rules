@@ -211,6 +211,17 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // The skins money board and the payments marked received (written only by functions, see skinsBoard.ts): roster
+      // members and admins always. Spectators of a public tournament only when the organizer has switched it on.
+      match /skinsBoard/{docId} {
+        allow read: if canViewPrivate(tid) || (canView(tid) && tournamentOf(tid).get('skinsMoneyPublic', false) == true);
+        allow write: if false;
+      }
+      match /skinsPayments/{paymentId} {
+        allow read: if canViewPrivate(tid) || (canView(tid) && tournamentOf(tid).get('skinsMoneyPublic', false) == true);
+        allow write: if false;
+      }
+
       // The activity feed (announcements and audit trail). Admins read all of it. A roster member
       // of an active tournament reads events at level 'all', plus events at level 'affected' that
       // are about them. Rules do not filter, they only allow or deny a whole query, so a member

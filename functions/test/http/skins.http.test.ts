@@ -58,5 +58,30 @@ describe('field skins', { timeout: 120_000 }, () => {
     for (const path of [`${base}/skins/fieldMoney`, `${base}/skinsEntries/${a.uid}`, `${base}/private/skins`]) {
       expect(await writeDoc(trip.organizer, path)).toBe(403);
     }
+
+    // Settling up: nothing can be marked while the round is still on, then the loser pays the winner.
+    const boardPath = `tournaments/${tid}/skinsBoard/current`;
+    const open = await waitForDoc(a, boardPath, (d) => d.final === false && d.openRounds === 1);
+    expect((open.data!.transfers as any)[0]).toMatchObject({ fromId: b.uid, toId: a.uid, cents: 1000 });
+    await refused(a, 'markSkinsPayment', { tournamentId: tid, fromId: b.uid, toId: a.uid }, 'FAILED_PRECONDITION');
+    for (const who of [a, b]) await ok(trip.organizer, 'markIncomplete', { ...ids, playerId: who.uid });
+    await ok(trip.organizer, 'endRound', ids);
+    await waitForDoc(a, boardPath, (d) => d.final === true);
+    await refused(b, 'markSkinsPayment', { tournamentId: tid, fromId: b.uid, toId: a.uid }, 'PERMISSION_DENIED');
+    await refused(spectator, 'markSkinsPayment', { tournamentId: tid, fromId: b.uid, toId: a.uid }, 'PERMISSION_DENIED');
+    const paid = await ok(a, 'markSkinsPayment', { tournamentId: tid, fromId: b.uid, toId: a.uid });
+    expect(paid).toMatchObject({ cents: 1000 });
+    const settled = await waitForDoc(b, boardPath, (d) => (d.transfers as unknown[]).length === 0);
+    expect(settled.data).toMatchObject({ outstandingCents: 0, paidCents: 1000 });
+
+    // Spectators only see the money board once the organizer allows it.
+    expect((await readDoc(spectator, boardPath)).http).toBeGreaterThanOrEqual(400);
+    await refused(a, 'setSkinsMoneyVisibility', { tournamentId: tid, visible: true }, 'PERMISSION_DENIED');
+    await ok(trip.organizer, 'setSkinsMoneyVisibility', { tournamentId: tid, visible: true });
+    expect((await readDoc(spectator, boardPath)).http).toBe(200);
+    expect((await readDoc(null, boardPath)).http).toBeGreaterThanOrEqual(400);
+    expect(await writeDoc(trip.organizer, boardPath)).toBe(403);
+    await ok(a, 'undoSkinsPayment', { tournamentId: tid, paymentId: paid.paymentId });
+    await waitForDoc(b, boardPath, (d) => (d.transfers as unknown[]).length === 1);
   });
 });

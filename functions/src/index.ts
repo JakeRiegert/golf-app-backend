@@ -29,6 +29,11 @@ export {
 export { setRoundPlayersCallable as setRoundPlayers } from './roundPlayers';
 export { startRoundCallable as startRound } from './roundStart';
 export { setRoundSkinsCallable as setRoundSkins, setSkinsEntryCallable as setSkinsEntry } from './skins';
+export {
+  markSkinsPaymentCallable as markSkinsPayment,
+  setSkinsMoneyVisibilityCallable as setSkinsMoneyVisibility,
+  undoSkinsPaymentCallable as undoSkinsPayment,
+} from './skinsBoard';
 export { onSubmissionCreated } from './submissions';
 export {
   createTeamsCallable as createTeams,

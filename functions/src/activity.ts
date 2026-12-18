@@ -53,6 +53,9 @@ export const ACTIVITY_TYPES = [
   'skins_settings_changed',
   'skins_entry_set',
   'skins_answer_voided',
+  'skins_payment_received',
+  'skins_payment_undone',
+  'skins_money_visibility_changed',
 ] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
@@ -97,6 +100,9 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   skins_settings_changed: 'changes',
   skins_entry_set: 'changes',
   skins_answer_voided: 'changes',
+  skins_payment_received: 'changes',
+  skins_payment_undone: 'changes',
+  skins_money_visibility_changed: 'changes',
 };
 
 // What each kind of event means, in plain words for the feed and the help pages. A test fails if a type
@@ -131,6 +137,9 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   skins_settings_changed: "A round's skins were turned on, off or changed. If the terms changed, everyone answers in or out again.",
   skins_entry_set: 'The organizer answered in or out of skins for a player.',
   skins_answer_voided: 'A score typed earlier arrived late, so a skins answer given after it no longer counts.',
+  skins_payment_received: 'A skins payment was marked received: someone squared up what they owed. Only the two people and the organizers see it.',
+  skins_payment_undone: 'A skins payment that was marked received was taken back, so it is owed again.',
+  skins_money_visibility_changed: 'The organizer turned the skins money board on or off for spectators of a public tournament.',
 };
 
 export interface ActivityInput {

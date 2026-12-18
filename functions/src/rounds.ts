@@ -27,6 +27,7 @@ import {
   Scoring,
 } from './roundRules';
 import { RoundSkins, SKINS_OFF, skinsSettingsOf } from './skins';
+import { refreshSkinsBoardSafely } from './skinsBoard';
 import { cleanDate } from './tournaments';
 import { callable, UsageTracker } from './usage';
 
@@ -464,7 +465,8 @@ export async function deleteRound(
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
 
-  return db.runTransaction(async (tx) => {
+  let hadSkins = false;
+  const result = await db.runTransaction(async (tx) => {
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
     const snap = await tx.get(roundRef);
     usage.read();
@@ -507,14 +509,18 @@ export async function deleteRound(
     }
     tx.delete(roundRef);
     usage.wrote();
+    hadSkins = skinsMoney.length > 0;
     logActivity(tx, tournamentRef, usage, {
       type: 'round_deleted',
       actorId: uid,
       level: groups.empty ? announce(Boolean(tournament.startedAt), 'admins') : 'all',
       data: { roundId, number: current.number, name: current.name ?? null, date: current.date },
     });
-    return { roundId, deleted: true };
+    return { roundId, deleted: true as const };
   });
+  // A deleted round is no longer waiting to be played, so the money board has one less to wait for.
+  if (hadSkins) await refreshSkinsBoardSafely(db, tournamentId, usage);
+  return result;
 }
 
 export const createRoundCallable = callable<CreateRoundInput, RoundView>(
