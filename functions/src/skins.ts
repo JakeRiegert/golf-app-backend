@@ -23,7 +23,7 @@ import { refreshSkinsBoardSafely } from './skinsBoard';
 import { callable, UsageTracker } from './usage';
 
 // Field skins (docs/skins-design.md). One pot per round.
-//   rounds/{rid}.skins                 { enabled, participation, unanswered, scoring }   (spectators can read)
+//   rounds/{rid}.skins                 { enabled, participation, unanswered, scoring, grossBreaksTie, carryOver }   (spectators can read)
 //   rounds/{rid}/private/skins         { entryCents }              the money: roster and admins only
 //   rounds/{rid}/skinsEntries/{uid}    that player's in or out, with its history
 //   rounds/{rid}/skins/field           who won each hole           same audience as the leaderboard
@@ -42,17 +42,21 @@ export interface RoundSkins extends SkinsSettings {
   enabled: boolean;
 }
 
-export const SKINS_OFF: RoundSkins = { enabled: false, participation: 'choose', unanswered: 'out', scoring: 'net' };
+export const SKINS_OFF: RoundSkins = { enabled: false, participation: 'choose', unanswered: 'out', scoring: 'net', grossBreaksTie: false, carryOver: false };
 
 // The settings stored on a round, tolerating a round written before skins existed.
 export function skinsSettingsOf(round: DocumentData | undefined): RoundSkins {
   const raw = (round?.skins ?? {}) as Partial<RoundSkins>;
   if (raw.enabled !== true || (raw.participation !== 'everyone' && raw.participation !== 'choose')) return SKINS_OFF;
+  const scoring = raw.scoring === 'gross' ? 'gross' : 'net';
   return {
     enabled: true,
     participation: raw.participation,
     unanswered: raw.unanswered === 'in' ? 'in' : 'out',
-    scoring: raw.scoring === 'gross' ? 'gross' : 'net',
+    scoring,
+    // The tie switches start off, and a round written before they existed has neither. Low gross only means something net.
+    grossBreaksTie: scoring === 'net' && raw.grossBreaksTie === true,
+    carryOver: raw.carryOver === true,
   };
 }
 
@@ -226,7 +230,15 @@ export function evaluateSkins(data: SkinsData): SkinsEvaluation {
   }
 
   const cutShortHoles = holesCutShort(data, holesInPlay, new Set(counted), ended);
-  const outcome = computeSkins({ holesInPlay, competitors, scoring: settings.scoring, ended: ended || cancelled, cutShortHoles });
+  const outcome = computeSkins({
+    holesInPlay,
+    competitors,
+    scoring: settings.scoring,
+    grossBreaksTie: settings.grossBreaksTie,
+    carryOver: settings.carryOver,
+    ended: ended || cancelled,
+    cutShortHoles,
+  });
   const pot = splitEntryPot({ entryCents: data.entryCents, playerIds: counted, winners: outcome.winners, refund: cancelled });
   return { status: cancelled ? 'cancelled' : ended ? 'final' : 'provisional', outcome, pot, entrants, handicaps };
 }
@@ -281,6 +293,9 @@ export async function refreshSkins(db: Firestore, tournamentId: string, roundId:
     tx.set(fieldRef, {
       ...stamp,
       scoring: skinsSettingsOf(data.round).scoring,
+      grossBreaksTie: skinsSettingsOf(data.round).grossBreaksTie,
+      carryOver: skinsSettingsOf(data.round).carryOver,
+      carryOut: result.outcome.carryOut,
       holes: result.outcome.holes,
       won: result.outcome.won,
       totalSkins: result.outcome.totalSkins,
@@ -437,6 +452,9 @@ export interface SetRoundSkinsInput {
   participation?: unknown;
   unanswered?: unknown;
   scoring?: unknown;
+  // The two tie switches (both off unless given). Low gross only applies to a net game.
+  grossBreaksTie?: unknown;
+  carryOver?: unknown;
   // The entry per player, in dollars (up to two decimals).
   entry?: unknown;
   // The organizer's "I understand" for "players choose".
@@ -457,6 +475,12 @@ function oneOf<T extends string>(name: string, value: unknown, allowed: readonly
   return value as T;
 }
 
+function flag(name: string, value: unknown, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') throw new HttpsError('invalid-argument', `${name} must be true or false`);
+  return value;
+}
+
 function cleanEntry(value: unknown): number {
   const cents = typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) : NaN;
   if (!(cents >= 1 && cents <= MAX_SKINS_ENTRY * 100) || Math.abs(cents - (value as number) * 100) > 1e-6) {
@@ -466,7 +490,8 @@ function cleanEntry(value: unknown): number {
 }
 
 // Admin: turn a round's field skins on or off and set its terms, until the round starts. Changing what a player
-// agreed to (the entry, net or gross, or how players get in) clears everyone's answer, so they confirm again.
+// agreed to (the entry, net or gross, how ties are settled, or how players get in) clears everyone's answer, so they
+// confirm again.
 export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundSkinsInput, usage: UsageTracker): Promise<RoundSkinsView> {
   const tournamentId = requireTournamentId(input.tournamentId);
   const roundId = requireId('roundId', input.roundId);
@@ -503,7 +528,11 @@ export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundS
         participation: oneOf('participation', input.participation, ['everyone', 'choose'] as const, base.participation),
         unanswered: oneOf('unanswered', input.unanswered, ['out', 'in'] as const, base.unanswered),
         scoring: oneOf('scoring', input.scoring, ['net', 'gross'] as const, base.scoring),
+        grossBreaksTie: false,
+        carryOver: flag('carryOver', input.carryOver, base.carryOver),
       };
+      // Low gross breaks a tie on the net score, so it only exists in a net game.
+      next.grossBreaksTie = next.scoring === 'net' && flag('grossBreaksTie', input.grossBreaksTie, base.grossBreaksTie);
       cents = input.entry === undefined && before.enabled ? beforeCents : cleanEntry(input.entry);
       const newlyChoose = next.participation === 'choose' && !(before.enabled && before.participation === 'choose');
       if (newlyChoose && input.acknowledged !== true) {
@@ -518,6 +547,8 @@ export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundS
       before.enabled !== next.enabled ||
       before.participation !== next.participation ||
       before.scoring !== next.scoring ||
+      before.grossBreaksTie !== next.grossBreaksTie ||
+      before.carryOver !== next.carryOver ||
       beforeCents !== cents;
     const unchanged = !termsChanged && before.unanswered === next.unanswered;
     const view: RoundSkinsView = {

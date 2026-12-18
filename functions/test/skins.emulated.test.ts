@@ -103,7 +103,7 @@ describe('setting up skins on a round', () => {
     const view = await skins(c);
     expect(view).toMatchObject({ enabled: true, participation: 'choose', unanswered: 'out', scoring: 'gross', entry: 10 });
     const round = await roundDoc(c);
-    expect(round.skins).toEqual({ enabled: true, participation: 'choose', unanswered: 'out', scoring: 'gross' });
+    expect(round.skins).toEqual({ enabled: true, participation: 'choose', unanswered: 'out', scoring: 'gross', grossBreaksTie: false, carryOver: false });
     expect(JSON.stringify(round)).not.toContain('entryCents');
     expect((await roundRef(c).collection('private').doc('skins').get()).data()!.entryCents).toBe(1000);
     const [event] = await events(c, 'skins_settings_changed');
@@ -504,6 +504,104 @@ describe('corrections', () => {
       data: { flagged: true, reason: 'Marked the wrong hole', skins: { money: { p1: -4000, p2: 4000 } } },
     });
     expect(await events(c, 'score_corrected')).toHaveLength(0);
+  });
+});
+
+describe('the tie switches', () => {
+  it('start off, are stored with the terms, and low gross only exists in a net game', async () => {
+    const c = await setup();
+    expect(await skins(c)).toMatchObject({ grossBreaksTie: false, carryOver: false });
+    expect((await roundDoc(c)).skins).toEqual({ enabled: true, participation: 'choose', unanswered: 'out', scoring: 'gross', grossBreaksTie: false, carryOver: false });
+    // Asking for low gross in a gross game leaves it off.
+    expect(await skins(c, { grossBreaksTie: true, carryOver: true })).toMatchObject({ scoring: 'gross', grossBreaksTie: false, carryOver: true });
+    expect(await skins(c, { scoring: 'net', grossBreaksTie: true, carryOver: true })).toMatchObject({ scoring: 'net', grossBreaksTie: true, carryOver: true });
+    expect((await roundDoc(c)).skins).toMatchObject({ grossBreaksTie: true, carryOver: true });
+    await expect(skins(c, { carryOver: 'yes' })).rejects.toMatchObject({ code: 'invalid-argument' });
+    await expect(skins(c, { scoring: 'net', grossBreaksTie: 1 })).rejects.toMatchObject({ code: 'invalid-argument' });
+  });
+
+  it('keeps them when other terms are changed without mentioning them', async () => {
+    const c = await setup();
+    await skins(c, { scoring: 'net', grossBreaksTie: true, carryOver: true });
+    expect(await skins(c, { scoring: 'net', grossBreaksTie: undefined, carryOver: undefined, entry: 20 })).toMatchObject({ grossBreaksTie: true, carryOver: true, entry: 20 });
+  });
+
+  it('clear everyone\'s answer when a switch changes, because it changes what they agreed to', async () => {
+    const c = await setup();
+    await skins(c);
+    await answer(c, 'p1', true);
+    await answer(c, 'p2', true);
+    expect((await skins(c, { carryOver: true })).answersCleared).toBe(2);
+    await answer(c, 'p1', true);
+    expect((await skins(c, { carryOver: true })).answersCleared).toBe(0);
+    expect((await skins(c, { carryOver: false })).answersCleared).toBe(1);
+  });
+
+  it('are fixed once the round starts', async () => {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    await start(c);
+    await expect(skins(c, { carryOver: true })).rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+
+  it('let low gross settle a tie on the net score, and say so on the hole', async () => {
+    const c = await setup();
+    await skins(c, { scoring: 'net', grossBreaksTie: true });
+    await everyoneIn(c);
+    await start(c);
+    // p1 (no strokes) shoots 4 and p4 (a stroke a hole) shoots 5: both net 4. p1 has the lower gross.
+    await hole(c, 1, [4, 5, 6, 5]);
+    const field = (await fieldDoc(c))!;
+    expect(field).toMatchObject({ scoring: 'net', grossBreaksTie: true, carryOver: false });
+    expect(field.holes[0]).toMatchObject({ status: 'won', winnerId: 'p1', score: 4, skins: 1, grossBreak: true });
+  });
+
+  it('carry a tied hole into the next one and pay the winner for both', async () => {
+    const c = await setup();
+    await skins(c, { carryOver: true });
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [4, 4, 4, 4]);
+    await hole(c, 2, [4, 4, 5, 6]);
+    // Hole 1 tied and carried, hole 2 tied and carried; hole 3 has a lone low and holds all three.
+    let field = (await fieldDoc(c))!;
+    expect(field.holes[0]).toMatchObject({ status: 'tied', carries: true });
+    expect(field.holes[1]).toMatchObject({ status: 'tied', carries: true });
+    await hole(c, 3, [3, 4, 4, 4]);
+    field = (await fieldDoc(c))!;
+    expect(field.holes[2]).toMatchObject({ status: 'won', winnerId: 'p1', skins: 3 });
+    expect(field).toMatchObject({ totalSkins: 3, won: { p1: 3 }, carryOut: 0 });
+    // Pot $40, three skins won by p1: they take it all, the others lose their entry.
+    expect(await nets(c)).toEqual({ p1: 3000, p2: -1000, p3: -1000, p4: -1000 });
+  });
+
+  it('make a later hole wait for an earlier one, then settle when it is in', async () => {
+    const c = await setup();
+    await skins(c, { carryOver: true });
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [4, 4, 4, null]);
+    await hole(c, 2, [3, 4, 4, 4]);
+    let field = (await fieldDoc(c))!;
+    expect(field.holes[0]).toMatchObject({ status: 'open', waitingOn: 1 });
+    expect(field.holes[1]).toMatchObject({ status: 'open', waitingOn: 0, waitingForEarlier: true });
+    await score(c, 'p4', 1, 4);
+    field = (await fieldDoc(c))!;
+    expect(field.holes[0]).toMatchObject({ status: 'tied', carries: true });
+    expect(field.holes[1]).toMatchObject({ status: 'won', winnerId: 'p1', skins: 2 });
+  });
+
+  it('let a carry die at the end of the round, paying only the skins that were won', async () => {
+    const c = await setup();
+    await skins(c, { carryOver: true });
+    await everyoneIn(c);
+    await start(c);
+    await hole(c, 1, [3, 4, 4, 4]);
+    for (let n = 2; n <= 9; n++) await hole(c, n, [4, 4, 4, 4]);
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    expect(await fieldDoc(c)).toMatchObject({ status: 'final', totalSkins: 1, won: { p1: 1 }, carryOut: 8 });
+    expect(await nets(c)).toEqual({ p1: 3000, p2: -1000, p3: -1000, p4: -1000 });
   });
 });
 
