@@ -84,6 +84,8 @@ beforeEach(async () => {
       }
       await setDoc(doc(round, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
       await setDoc(doc(round, 'recap', 'summary'), { version: 1 });
+      await setDoc(doc(round, 'recap', 'skins'), { version: 1, game: 'skins' });
+      await setDoc(doc(round, 'recap', 'skinsMoney'), { version: 1, game: 'skins' });
       await setDoc(doc(round, 'recap', 'hole_1'), { version: 1, hole: 1 });
       await setDoc(doc(round, 'recap', 'player_mem'), { version: 1, playerId: 'mem' });
       await setDoc(doc(round, 'skins', 'field'), { game: 'field', holes: [] });
@@ -263,6 +265,16 @@ describe('the round recap', () => {
     await assertFails(getDoc(doc(anon(), ...path('t2', 'summary'))));
   });
 
+  it('shows who won each skin like the summary, and keeps the skins money to the roster and the admins', async () => {
+    for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t1', 'skins'))));
+    for (const uid of ['stranger', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t2', 'skins'))));
+    await assertFails(getDoc(doc(as('stranger'), ...path('t1', 'skins'))));
+    await assertFails(getDoc(doc(anon(), ...path('t2', 'skins'))));
+    for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t2', 'skinsMoney'))));
+    for (const t of ['t1', 't2']) await assertFails(getDoc(doc(as('stranger'), ...path(t, 'skinsMoney'))));
+    await assertFails(getDoc(doc(anon(), ...path('t2', 'skinsMoney'))));
+  });
+
   it('keeps every player\'s scores and personal recap to the roster and the admins', async () => {
     for (const id of ['hole_1', 'player_mem']) {
       for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t2', id))));
@@ -275,6 +287,7 @@ describe('the round recap', () => {
   it('is never written by a client', async () => {
     for (const uid of ['org', 'co', 'mem', 'stranger']) {
       await assertFails(setDoc(doc(as(uid), ...path('t2', 'summary')), { version: 2 }));
+      await assertFails(setDoc(doc(as(uid), ...path('t2', 'skins')), { version: 2 }));
       await assertFails(setDoc(doc(as(uid), ...path('t2', 'hole_2')), { version: 2 }));
       await assertFails(deleteDoc(doc(as(uid), ...path('t2', 'player_mem'))));
     }

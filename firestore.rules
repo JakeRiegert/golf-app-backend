@@ -196,9 +196,10 @@ service cloud.firestore {
         // The round recap (written only by functions, see recap.ts). The summary (winner, the hole breakdown,
         // highlights) has the same audience as the leaderboard, spectators of a public tournament included. The
         // per-hole documents (every player's score) and each player's own recap with their playing group are for
-        // roster members and admins only.
+        // roster members and admins only. The skins recap (who won what) is public like the summary; the skins money
+        // recap (skinsMoney) is roster and admins only.
         match /recap/{docId} {
-          allow read: if docId == 'summary' ? canView(tid) : canViewPrivate(tid);
+          allow read: if (docId == 'summary' || docId == 'skins') ? canView(tid) : canViewPrivate(tid);
           allow write: if false;
         }
       }

@@ -51,6 +51,7 @@ export const ACTIVITY_TYPES = [
   'late_score_added',
   'own_score_corrected',
   'skins_settings_changed',
+  'skins_plan_changed',
   'skins_entry_set',
   'skins_answer_voided',
   'skins_payment_received',
@@ -98,6 +99,7 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   // An organizer changing their own score is something everyone should notice.
   own_score_corrected: 'essentials',
   skins_settings_changed: 'changes',
+  skins_plan_changed: 'changes',
   skins_entry_set: 'changes',
   skins_answer_voided: 'changes',
   skins_payment_received: 'changes',
@@ -135,6 +137,7 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   late_score_added: 'A score typed before the round ended reached the server afterwards and was added. The organizer will check it.',
   own_score_corrected: 'An organizer changed their OWN score. The old and new scores, the reason and any skins or money it moved are shown.',
   skins_settings_changed: "A round's skins were turned on, off or changed. If the terms changed, everyone answers in or out again.",
+  skins_plan_changed: 'The organizer set skins for the whole event. Rounds not started take it; answers clear if the terms changed.',
   skins_entry_set: 'The organizer answered in or out of skins for a player.',
   skins_answer_voided: 'A score typed earlier arrived late, so a skins answer given after it no longer counts.',
   skins_payment_received: 'A skins payment was marked received. Only the payer, the person paid and the organizers see it.',

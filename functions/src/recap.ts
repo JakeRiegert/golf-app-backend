@@ -18,6 +18,7 @@ import {
   RecapPlayerInput,
 } from './recapRules';
 import { Course, parForTable, playRange, RatingTable } from './roundRules';
+import { refreshSkinsRecap } from './skinsRecap';
 import { cardScores, STROKE_PLAY } from './standings';
 import { callable, UsageTracker } from './usage';
 
@@ -140,7 +141,8 @@ export async function refreshRoundRecap(
   // Documents of an earlier build that no longer belong (a player whose scores were all removed) are deleted.
   const existing = await recapRef.listDocuments();
   usage.read();
-  const stale = existing.filter((ref) => !writes.has(ref.id));
+  // The skins documents (skinsRecap.ts) live beside these and are written by their own build, so they are left alone.
+  const stale = existing.filter((ref) => !writes.has(ref.id) && !ref.id.startsWith('skins'));
 
   const operations: { ref: DocumentReference; data?: Record<string, unknown> }[] = [
     ...[...writes].map(([id, data]) => ({ ref: recapRef.doc(id), data })),
@@ -201,6 +203,8 @@ export async function rebuildRecap(db: Firestore, uid: string, input: RebuildRec
     throw new HttpsError('failed-precondition', 'The recap is built when the round has ended. End the round first.');
   }
   const result = await refreshRoundRecap(db, tournamentId, roundId, usage, { force: true });
+  // A round that ended with skins gets its skins recap rebuilt too (it does nothing when the round had none).
+  await refreshSkinsRecap(db, tournamentId, roundId, usage, { force: true });
   if (!result.written) {
     throw new HttpsError('failed-precondition', 'This round has no leaderboard to build a recap from yet (it needs a course and at least one score).');
   }

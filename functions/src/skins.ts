@@ -20,6 +20,7 @@ import {
   splitEntryPot,
 } from './skinsRules';
 import { refreshSkinsBoardSafely } from './skinsBoard';
+import { refreshSkinsRecap } from './skinsRecap';
 import { callable, UsageTracker } from './usage';
 
 // Field skins (docs/skins-design.md). One pot per round.
@@ -28,6 +29,8 @@ import { callable, UsageTracker } from './usage';
 //   rounds/{rid}/skinsEntries/{uid}    that player's in or out, with its history
 //   rounds/{rid}/skins/field           who won each hole           same audience as the leaderboard
 //   rounds/{rid}/skins/fieldMoney      pot, who is in, balances    roster and admins only
+// A tournament can also hold a plan for the whole event (skinsPlan.ts): rounds created later copy it, and setting it applies it to
+// every round that has not started. The skins recap of a finished round is written beside the stroke-play recap (skinsRecap.ts).
 // Entries and rules are fixed once play starts: the round keeps `skinsLockAt` (when), `skinsIndexes` (everyone's
 // handicap index at that moment) and `skinsField` (who was there to be asked). Written only by functions; the two
 // results documents are rebuilt after every change that moves the numbers (see recomputeStandings).
@@ -268,7 +271,10 @@ export function skinsImpact(before: SkinsEvaluation, after: SkinsEvaluation): Sk
 // as an error (so it reaches error reporting) and the next change rebuilds them.
 export async function refreshSkinsSafely(db: Firestore, tournamentId: string, roundId: string, usage: UsageTracker): Promise<void> {
   try {
-    if (await refreshSkins(db, tournamentId, roundId, usage)) await refreshSkinsBoardSafely(db, tournamentId, usage);
+    if (await refreshSkins(db, tournamentId, roundId, usage)) {
+      await refreshSkinsBoardSafely(db, tournamentId, usage);
+      await refreshSkinsRecap(db, tournamentId, roundId, usage);
+    }
   } catch (error) {
     logger.error('skins_failed', { event: 'skins_failed', tournamentId, roundId, error: String(error) });
   }
@@ -467,7 +473,7 @@ export interface RoundSkinsView extends RoundSkins {
   answersCleared: number;
 }
 
-function oneOf<T extends string>(name: string, value: unknown, allowed: readonly T[], fallback: T): T {
+export function oneOf<T extends string>(name: string, value: unknown, allowed: readonly T[], fallback: T): T {
   if (value === undefined) return fallback;
   if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) {
     throw new HttpsError('invalid-argument', `${name} must be ${allowed.map((a) => `'${a}'`).join(' or ')}`);
@@ -475,13 +481,13 @@ function oneOf<T extends string>(name: string, value: unknown, allowed: readonly
   return value as T;
 }
 
-function flag(name: string, value: unknown, fallback: boolean): boolean {
+export function flag(name: string, value: unknown, fallback: boolean): boolean {
   if (value === undefined) return fallback;
   if (typeof value !== 'boolean') throw new HttpsError('invalid-argument', `${name} must be true or false`);
   return value;
 }
 
-function cleanEntry(value: unknown): number {
+export function cleanEntry(value: unknown): number {
   const cents = typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) : NaN;
   if (!(cents >= 1 && cents <= MAX_SKINS_ENTRY * 100) || Math.abs(cents - (value as number) * 100) > 1e-6) {
     throw new HttpsError('invalid-argument', `entry must be an amount from 0.01 to ${MAX_SKINS_ENTRY}, with at most two decimals`);
@@ -492,7 +498,14 @@ function cleanEntry(value: unknown): number {
 // Admin: turn a round's field skins on or off and set its terms, until the round starts. Changing what a player
 // agreed to (the entry, net or gross, how ties are settled, or how players get in) clears everyone's answer, so they
 // confirm again.
-export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundSkinsInput, usage: UsageTracker): Promise<RoundSkinsView> {
+export async function setRoundSkins(
+  db: Firestore,
+  uid: string,
+  input: SetRoundSkinsInput,
+  usage: UsageTracker,
+  // `quiet`: the caller (the event-wide plan) announces the change once itself; `boardLater`: it also refreshes the board once.
+  options: { quiet?: boolean; boardLater?: boolean } = {},
+): Promise<RoundSkinsView> {
   const tournamentId = requireTournamentId(input.tournamentId);
   const roundId = requireId('roundId', input.roundId);
   if (typeof input.enabled !== 'boolean') throw new HttpsError('invalid-argument', 'enabled must be true or false');
@@ -570,7 +583,7 @@ export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundS
       view.answersCleared = entries.size;
     }
     // Money is involved, so everyone on the trip hears about it (spectators do not see the feed).
-    logActivity(tx, tournamentRef, usage, {
+    if (!options.quiet) logActivity(tx, tournamentRef, usage, {
       type: 'skins_settings_changed',
       actorId: uid,
       level: 'all',
@@ -586,7 +599,7 @@ export async function setRoundSkins(db: Firestore, uid: string, input: SetRoundS
     return view;
   });
   // A round with skins is one more to wait for before the tournament can be settled.
-  if (changed) await refreshSkinsBoardSafely(db, tournamentId, usage);
+  if (changed && !options.boardLater) await refreshSkinsBoardSafely(db, tournamentId, usage);
   return view;
 }
 
@@ -598,6 +611,8 @@ export interface SetSkinsEntryInput {
   // Admins only: whose answer. Default: your own.
   playerId?: unknown;
   in?: unknown;
+  // Your own answer only: give the same answer on every other round that has not started and where players choose.
+  allRounds?: unknown;
 }
 
 export interface SkinsEntryView {
@@ -605,6 +620,8 @@ export interface SkinsEntryView {
   playerId: string;
   in: boolean;
   byAdmin: boolean;
+  // Only with allRounds: the numbers of the other rounds that took the answer.
+  alsoRounds?: number[];
 }
 
 export async function setSkinsEntry(
@@ -618,6 +635,9 @@ export async function setSkinsEntry(
   const roundId = requireId('roundId', input.roundId);
   const playerId = input.playerId === undefined ? uid : requireId('playerId', input.playerId);
   if (typeof input.in !== 'boolean') throw new HttpsError('invalid-argument', 'in must be true or false');
+  if (input.allRounds !== undefined && typeof input.allRounds !== 'boolean') throw new HttpsError('invalid-argument', 'allRounds must be true or false');
+  const allRounds = input.allRounds === true;
+  if (allRounds && playerId !== uid) throw new HttpsError('invalid-argument', 'The same answer for every round is for your own answer only');
   const value = input.in;
   usage.forTournament(tournamentId);
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
@@ -654,8 +674,17 @@ export async function setSkinsEntry(
     if (!forOther && last?.byAdmin) {
       throw new HttpsError('failed-precondition', 'The organizer answered for you. Ask them to change it.');
     }
-    if (last && last.in === value && last.byAdmin === forOther) return { roundId, playerId, in: value, byAdmin: forOther };
-    tx.set(entryRef, entryDoc(playerId, [...history, { in: value, by: uid, byAdmin: forOther, atMs: nowMs() }]));
+    const same = last !== undefined && last.in === value && last.byAdmin === forOther;
+    // Every other round still to be played where players choose (reads first, writes after).
+    const others = allRounds ? await otherChooseRounds(tx, roundRef, uid, value, usage) : [];
+    const atMs = nowMs();
+    for (const other of others) {
+      tx.set(other.ref, entryDoc(uid, [...other.history, { in: value, by: uid, byAdmin: false, atMs }]));
+      usage.wrote();
+    }
+    const also = allRounds ? { alsoRounds: others.map((o) => o.number) } : {};
+    if (same) return { roundId, playerId, in: value, byAdmin: forOther, ...also };
+    tx.set(entryRef, entryDoc(playerId, [...history, { in: value, by: uid, byAdmin: forOther, atMs }]));
     usage.wrote();
     if (forOther) {
       logActivity(tx, tournamentRef, usage, {
@@ -666,8 +695,36 @@ export async function setSkinsEntry(
         data: { roundId, number: round.number ?? null, in: value },
       });
     }
-    return { roundId, playerId, in: value, byAdmin: forOther };
+    return { roundId, playerId, in: value, byAdmin: forOther, ...also };
   });
+}
+
+// The player's entry on every other round that has not started and where players choose, minus the ones that already
+// say the same and the ones the organizer answered (that answer is final in the app).
+async function otherChooseRounds(
+  tx: Transaction,
+  roundRef: DocumentReference,
+  uid: string,
+  value: boolean,
+  usage: UsageTracker,
+): Promise<{ ref: DocumentReference; number: number; history: SkinsAnswer[] }[]> {
+  const rounds = await tx.get(roundRef.parent);
+  usage.read(rounds.size);
+  const open = rounds.docs.filter((d) => {
+    if (d.id === roundRef.id || d.data().status !== SCHEDULED) return false;
+    const skins = skinsSettingsOf(d.data());
+    return skins.enabled && skins.participation === 'choose';
+  });
+  const entries = await Promise.all(open.map((d) => tx.get(d.ref.collection('skinsEntries').doc(uid))));
+  usage.read(entries.length);
+  const out: { ref: DocumentReference; number: number; history: SkinsAnswer[] }[] = [];
+  open.forEach((d, i) => {
+    const history = answersOf(entries[i].data());
+    const last = history[history.length - 1];
+    if (last?.byAdmin || (last && last.in === value)) return;
+    out.push({ ref: entries[i].ref, number: (d.data().number as number) ?? 0, history });
+  });
+  return out.sort((a, b) => a.number - b.number);
 }
 
 export const setRoundSkinsCallable = callable<SetRoundSkinsInput, RoundSkinsView>('setRoundSkins', async (request, usage, uid) =>

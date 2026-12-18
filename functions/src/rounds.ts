@@ -28,6 +28,7 @@ import {
 } from './roundRules';
 import { RoundSkins, SKINS_OFF, skinsSettingsOf } from './skins';
 import { refreshSkinsBoardSafely } from './skinsBoard';
+import { planForNewRound } from './skinsPlan';
 import { cleanDate } from './tournaments';
 import { callable, UsageTracker } from './usage';
 
@@ -209,10 +210,14 @@ export async function createRound(
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const roundsRef = tournamentRef.collection('rounds');
 
-  return db.runTransaction(async (tx) => {
+  let withSkins = false;
+  const view = await db.runTransaction(async (tx) => {
+    withSkins = false;
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
     const existing = await tx.get(roundsRef);
     usage.read(existing.size);
+    // "Same skins setup every round": a new round starts with the event's setup (entry included).
+    const plan = await planForNewRound(tx, tournamentRef, tournament, usage);
     if (existing.size >= MAX_ROUNDS_PER_TOURNAMENT) {
       throw new HttpsError(
         'resource-exhausted',
@@ -254,7 +259,7 @@ export async function createRound(
       defaultTeeId,
       formats,
       scoring,
-      skins: SKINS_OFF,
+      skins: plan ? plan.terms : SKINS_OFF,
       createdBy: uid,
       startedAt: null,
       endedAt: null,
@@ -264,6 +269,11 @@ export async function createRound(
     };
     tx.create(roundRef, data);
     usage.wrote();
+    if (plan) {
+      tx.set(roundRef.collection('private').doc('skins'), { entryCents: plan.entryCents, updatedAt: FieldValue.serverTimestamp() });
+      usage.wrote();
+      withSkins = true;
+    }
     if (widen) applyDateExtension(tx, tournamentRef, tournament, widen, uid, usage);
     logActivity(tx, tournamentRef, usage, {
       type: 'round_created',
@@ -273,6 +283,9 @@ export async function createRound(
     });
     return toView(roundRef.id, data);
   });
+  // A round with skins is one more to wait for before the tournament can be settled.
+  if (withSkins) await refreshSkinsBoardSafely(db, tournamentId, usage);
+  return view;
 }
 
 // Settings that describe the course and the holes in play. Once any score exists they are fixed, so a
