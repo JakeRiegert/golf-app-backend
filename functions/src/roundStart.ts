@@ -6,6 +6,7 @@ import { assertAdmin, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
 import { ROUND_STATUS } from './rounds';
 import { planSkinsStart } from './skins';
+import { refreshSkinsBoardSafely } from './skinsBoard';
 import { callable, UsageTracker } from './usage';
 
 // Starting a round: scheduled -> live (docs/rounds-data-model.md, sections 2.1 and 4).
@@ -100,7 +101,9 @@ export async function startRound(db: Firestore, uid: string, input: StartRoundIn
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
 
-  return db.runTransaction(async (tx) => {
+  let hasSkins = false;
+  const started = await db.runTransaction(async (tx) => {
+    hasSkins = false;
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
     const snap = await tx.get(roundRef);
     usage.read();
@@ -112,8 +115,12 @@ export async function startRound(db: Firestore, uid: string, input: StartRoundIn
     }
     const plan = await planRoundStart(tx, tournamentRef, tournament, roundRef, round, usage, { requireAll: true, answers });
     plan.apply(uid, false);
+    hasSkins = (round.skins as { enabled?: unknown } | undefined)?.enabled === true;
     return { roundId, alreadyLive: false };
   });
+  // The money board lists each round with its status, so a round that goes live needs the board to say so now, not at the first score.
+  if (hasSkins && !started.alreadyLive) await refreshSkinsBoardSafely(db, tournamentId, usage);
+  return started;
 }
 
 export const startRoundCallable = callable<StartRoundInput, StartedRound>('startRound', async (request, usage, uid) =>

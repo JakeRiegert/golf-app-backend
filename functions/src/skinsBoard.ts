@@ -201,6 +201,16 @@ export async function markSkinsPayment(db: Firestore, uid: string, input: MarkPa
       targetPlayerId: fromId,
       data: { fromId, toId, cents, byAdmin: payment.byAdmin },
     });
+    // The person paid hears about it too, unless they are the one who marked it.
+    if (uid !== toId) {
+      logActivity(tx, tournamentRef, usage, {
+        type: 'skins_payment_received',
+        actorId: uid,
+        level: 'affected',
+        targetPlayerId: toId,
+        data: { fromId, toId, cents, byAdmin: payment.byAdmin },
+      });
+    }
     return { paymentId: paymentRef.id, fromId, toId, cents };
   });
 }
@@ -245,6 +255,15 @@ export async function undoSkinsPayment(db: Firestore, uid: string, input: UndoPa
       targetPlayerId: fromId,
       data: { fromId, toId, cents },
     });
+    if (uid !== toId) {
+      logActivity(tx, tournamentRef, usage, {
+        type: 'skins_payment_undone',
+        actorId: uid,
+        level: 'affected',
+        targetPlayerId: toId,
+        data: { fromId, toId, cents },
+      });
+    }
     return { paymentId, fromId, toId, cents };
   });
 }

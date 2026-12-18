@@ -137,7 +137,7 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   skins_settings_changed: "A round's skins were turned on, off or changed. If the terms changed, everyone answers in or out again.",
   skins_entry_set: 'The organizer answered in or out of skins for a player.',
   skins_answer_voided: 'A score typed earlier arrived late, so a skins answer given after it no longer counts.',
-  skins_payment_received: 'A skins payment was marked received: someone squared up what they owed. Only the two people and the organizers see it.',
+  skins_payment_received: 'A skins payment was marked received. Only the payer, the person paid and the organizers see it.',
   skins_payment_undone: 'A skins payment that was marked received was taken back, so it is owed again.',
   skins_money_visibility_changed: 'The organizer turned the skins money board on or off for spectators of a public tournament.',
 };

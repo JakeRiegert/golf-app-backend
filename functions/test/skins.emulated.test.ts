@@ -569,8 +569,30 @@ describe('settling up', () => {
     // Marking it twice finds nothing left to pay.
     await expect(pay(c, 'p1', 'p2', 'p1')).rejects.toMatchObject({ code: 'failed-precondition' });
     const received = await events(c, 'skins_payment_received');
-    expect(received).toHaveLength(2);
+    // p1 marked their own payment (one event, for the payer); the organizer marked the second, so the person paid hears of it too.
+    expect(received).toHaveLength(3);
     expect(received.find((e) => e.targetPlayerId === 'p2')).toMatchObject({ level: 'affected', actorId: 'p1', data: { cents: 1000, toId: 'p1' } });
+    expect(received.filter((e) => e.targetPlayerId === 'p3')).toHaveLength(1);
+    expect(received.filter((e) => e.targetPlayerId === 'p1')).toHaveLength(1);
+    expect(received.find((e) => e.targetPlayerId === 'p1')).toMatchObject({ level: 'affected', actorId: 'org', data: { fromId: 'p3', toId: 'p1' } });
+  });
+
+  it('tells the person paid when an organizer takes a payment back', async () => {
+    const c = await oneRound();
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    const made = await pay(c, 'org', 'p2', 'p1');
+    await undoSkinsPayment(db, 'org', { tournamentId: c.tid, paymentId: made.paymentId }, u());
+    const undone = await events(c, 'skins_payment_undone');
+    expect(undone.map((e) => e.targetPlayerId).sort()).toEqual(['p1', 'p2']);
+  });
+
+  it('shows a round as live on the board as soon as it starts, before any score', async () => {
+    const c = await setup();
+    await skins(c);
+    await everyoneIn(c);
+    expect((await board(c))!.rounds[0]).toMatchObject({ status: 'scheduled' });
+    await start(c);
+    expect((await board(c))!.rounds[0]).toMatchObject({ status: 'live' });
   });
 
   it('takes a part payment and puts a payment back when it is undone', async () => {
