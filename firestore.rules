@@ -193,6 +193,21 @@ service cloud.firestore {
           allow write: if false;
         }
 
+        // A playing group's own skins game (written only by functions, see groupSkins.ts): the terms and the entry, each
+        // player's answer, and the results. Roster members and admins only; spectators never see it.
+        match /groupSkins/{gid} {
+          allow read: if canViewPrivate(tid);
+          allow write: if false;
+          match /entries/{pid} {
+            allow read: if canViewPrivate(tid);
+            allow write: if false;
+          }
+        }
+        match /groupSkinsResults/{gid} {
+          allow read: if canViewPrivate(tid);
+          allow write: if false;
+        }
+
         // The round recap (written only by functions, see recap.ts). The summary (winner, the hole breakdown,
         // highlights) has the same audience as the leaderboard, spectators of a public tournament included. The
         // per-hole documents (every player's score) and each player's own recap with their playing group are for

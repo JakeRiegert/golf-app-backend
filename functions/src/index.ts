@@ -30,6 +30,7 @@ export { setRoundPlayersCallable as setRoundPlayers } from './roundPlayers';
 export { startRoundCallable as startRound } from './roundStart';
 export { setRoundSkinsCallable as setRoundSkins, setSkinsEntryCallable as setSkinsEntry } from './skins';
 export { setTournamentSkinsCallable as setTournamentSkins } from './skinsPlan';
+export { setGroupSkinsCallable as setGroupSkins, setGroupSkinsEntryCallable as setGroupSkinsEntry } from './groupSkins';
 export {
   markSkinsPaymentCallable as markSkinsPayment,
   setSkinsMoneyVisibilityCallable as setSkinsMoneyVisibility,

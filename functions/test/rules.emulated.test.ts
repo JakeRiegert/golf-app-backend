@@ -92,6 +92,9 @@ beforeEach(async () => {
       await setDoc(doc(round, 'skins', 'fieldMoney'), { potCents: 2000 });
       await setDoc(doc(round, 'skinsEntries', 'mem'), { playerId: 'mem', in: true });
       await setDoc(doc(round, 'private', 'skins'), { entryCents: 1000 });
+      await setDoc(doc(round, 'groupSkins', 'g1'), { groupId: 'g1', entryCents: 500, lockAtMs: null });
+      await setDoc(doc(round, 'groupSkins', 'g1', 'entries', 'mem'), { playerId: 'mem', in: true });
+      await setDoc(doc(round, 'groupSkinsResults', 'g1'), { game: 'group', potCents: 1000 });
       await setDoc(doc(db, 'tournaments', tid, 'skinsBoard', 'current'), { final: true, transfers: [] });
       await setDoc(doc(db, 'tournaments', tid, 'skinsPayments', 'pay1'), { fromId: 'mem', toId: 'org', cents: 1000 });
       await setDoc(doc(db, 'tournaments', tid, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
@@ -225,6 +228,25 @@ describe('skins', () => {
       await assertFails(getDoc(doc(anon(), ...path('t2', sub, id))));
       await assertFails(getDoc(doc(as('mem'), ...path('t3', sub, id)))); // suspended
       await assertFails(setDoc(doc(as('org'), ...path('t1', sub, id)), { hacked: true }));
+    }
+  });
+});
+
+describe('group skins', () => {
+  const groupDocs = (tid: string) => [
+    ['tournaments', tid, 'rounds', 'r1', 'groupSkins', 'g1'],
+    ['tournaments', tid, 'rounds', 'r1', 'groupSkins', 'g1', 'entries', 'mem'],
+    ['tournaments', tid, 'rounds', 'r1', 'groupSkinsResults', 'g1'],
+  ] as const;
+
+  it('is for the roster and the admins only, spectators of a public tournament included, and nobody writes it', async () => {
+    for (const path of groupDocs('t2')) {
+      for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path)));
+      await assertFails(getDoc(doc(as('stranger'), ...path)));
+      await assertFails(getDoc(doc(anon(), ...path)));
+      await assertFails(getDoc(doc(as('mem'), ...groupDocs('t3')[0]))); // suspended
+      await assertFails(setDoc(doc(as('org'), ...path), { hacked: true }));
+      await assertFails(setDoc(doc(as('mem'), ...path), { hacked: true }));
     }
   });
 });

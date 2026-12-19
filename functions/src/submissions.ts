@@ -6,6 +6,7 @@ import { getDb } from './firestore';
 import { planLateScoreNotice } from './roundEnd';
 import { planRoundStart } from './roundStart';
 import { ROUND_STATUS } from './rounds';
+import { planGroupSkinsLock } from './groupSkins';
 import { planEarlierLock } from './skins';
 import { lockTimeFor } from './skinsRules';
 import {
@@ -154,6 +155,12 @@ export async function processSubmission(
         ? await planEarlierLock(tx, tournamentRef, roundRef, round, lockAtMs, usage)
         : null;
 
+    // A group's own skins game locks when that group's first score was typed (groupSkins.ts).
+    const groupLock =
+      decision.outcome !== 'rejected' && round && group
+        ? await planGroupSkinsLock(tx, tournamentRef, roundRef, round, fields.groupId, group.playerIds as string[], lockAtMs, usage)
+        : null;
+
     if (decision.outcome === 'rejected') {
       tx.update(submissionRef, {
         outcome: 'rejected',
@@ -165,6 +172,7 @@ export async function processSubmission(
     } else {
       startPlan?.apply(fields.enteredBy, true, lockAtMs);
       earlierLock?.apply(fields.enteredBy);
+      groupLock?.apply(fields.enteredBy);
       lateNotice?.apply(fields.playerId, fields.hole);
       // A pickup is recorded as the round's maximum for the hole, and the phone's own number is kept beside it.
       const pickup = fields.kind === 'pickup' ? pickupValue(round!.scoring, round!.course?.holes[fields.hole - 1]?.par ?? null) : null;

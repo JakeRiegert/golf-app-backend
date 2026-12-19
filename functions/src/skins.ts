@@ -64,7 +64,7 @@ export function skinsSettingsOf(round: DocumentData | undefined): RoundSkins {
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-const answersOf = (data: DocumentData | undefined): SkinsAnswer[] => ((data?.answers ?? []) as SkinsAnswer[]).slice();
+export const answersOf = (data: DocumentData | undefined): SkinsAnswer[] => ((data?.answers ?? []) as SkinsAnswer[]).slice();
 
 // ---- reading a round's skins --------------------------------------------------------------------------------
 
@@ -168,49 +168,68 @@ function holesCutShort(data: SkinsData, holesInPlay: number[], inThePot: Set<str
   return cut;
 }
 
-export function evaluateSkins(data: SkinsData): SkinsEvaluation {
-  const { round } = data;
-  const settings = skinsSettingsOf(round);
+// Everything one game needs. The field game and a group's game both go through this: they differ only in who the
+// candidates are, who is waited for, and which holes are void.
+export interface GameInput {
+  round: DocumentData;
+  settings: SkinsSettings;
+  entryCents: number;
+  answers: Map<string, SkinsAnswer[]>;
+  cards: Map<string, DocumentData>;
+  picks: Map<string, DocumentData>;
+  roster: Map<string, DocumentData>;
+  // The handicaps already fixed by an earlier build.
+  frozen: Record<string, FrozenHandicap>;
+  lockAtMs: number | null;
+  // Who was there to be asked when play started: they have no handicap if the start did not record one, and the
+  // default for an unanswered player applies to them.
+  fieldAtStart: Set<string>;
+  // Everyone who might be in this game.
+  candidates: Iterable<string>;
+  // Whether a player who is in is playing this game (so it waits for their scores).
+  isPlaying: (playerId: string, hasScore: boolean) => boolean;
+  // Holes part of the field never got to play (the field game only).
+  cutShortHoles?: (inThePot: Set<string>, holesInPlay: number[], ended: boolean) => Set<number>;
+}
+
+export function evaluateGame(g: GameInput): SkinsEvaluation {
+  const { round, settings } = g;
   const course = (round.course ?? null) as Course | null;
   const range = playRange(round.firstHole, round.holesPlanned);
   const skipped = new Set<number>((round.skippedHoles ?? []) as number[]);
   const holesInPlay: number[] = [];
   for (let h = range.first; h <= range.last; h++) if (!skipped.has(h)) holesInPlay.push(h);
 
-  const lockAtMs = num(round.skinsLockAt);
-  const fieldAtStart = new Set<string>((round.skinsField ?? []) as string[]);
   const indexes = (round.skinsIndexes ?? {}) as Record<string, number>;
   const incomplete = (round.incomplete ?? {}) as Record<string, unknown>;
   const ended = round.status === ENDED;
   const cancelled = round.status === CANCELLED;
 
-  const everyone = new Set<string>([...fieldAtStart, ...data.grouped, ...data.cards.keys(), ...data.answers.keys()]);
   const entrants: SkinsEvaluation['entrants'] = {};
   const handicaps: Record<string, FrozenHandicap> = {};
   const competitors: SkinsCompetitor[] = [];
   const counted: string[] = [];
 
-  for (const playerId of [...everyone].sort()) {
-    const scores = cardHoles(data.cards.get(playerId));
+  for (const playerId of [...new Set(g.candidates)].sort()) {
+    const scores = cardHoles(g.cards.get(playerId));
     const entrant = resolveEntrant({
       settings,
-      answers: data.answers.get(playerId) ?? [],
-      lockAtMs,
-      inFieldAtStart: fieldAtStart.has(playerId),
+      answers: g.answers.get(playerId) ?? [],
+      lockAtMs: g.lockAtMs,
+      inFieldAtStart: g.fieldAtStart.has(playerId),
     });
     const hasScore = scores.size > 0;
     entrants[playerId] = { ...entrant, counted: entrant.in && hasScore };
     if (!entrant.in) continue;
-    // Waited for: anyone playing this round (in a group, or holding a card). Without groups, whoever was asked.
-    const playing = hasScore || data.grouped.has(playerId) || (data.grouped.size === 0 && fieldAtStart.has(playerId));
-    if (!playing) continue;
+    // Waited for: anyone playing this game.
+    if (!g.isPlaying(playerId, hasScore)) continue;
     if (hasScore) counted.push(playerId);
 
     // The handicap is the one from the start of the round, and the tee is fixed by the player's first score.
-    let handicap = data.frozen[playerId];
+    let handicap = g.frozen[playerId];
     if (!handicap) {
-      const pick = data.picks.get(playerId);
-      const index = num(indexes[playerId]) ?? (fieldAtStart.has(playerId) ? null : num(data.roster.get(playerId)?.handicap));
+      const pick = g.picks.get(playerId);
+      const index = num(indexes[playerId]) ?? (g.fieldAtStart.has(playerId) ? null : num(g.roster.get(playerId)?.handicap));
       handicap = { playing: null, teeId: null, table: null };
       if (course) {
         const resolved = resolveTee(course, pick ? { teeId: pick.teeId ?? null, table: pick.table ?? null } : null, round.defaultTeeId ?? null);
@@ -228,11 +247,11 @@ export function evaluateSkins(data: SkinsData): SkinsEvaluation {
     competitors.push({
       id: playerId,
       scores: new Map(holes.map((h) => [h.hole, { gross: h.strokes, net: h.net, pickup: h.kind === 'pickup' }])),
-      stillPlaying: data.roster.get(playerId)?.withdrawn !== true && incomplete[playerId] === undefined,
+      stillPlaying: g.roster.get(playerId)?.withdrawn !== true && incomplete[playerId] === undefined,
     });
   }
 
-  const cutShortHoles = holesCutShort(data, holesInPlay, new Set(counted), ended);
+  const cutShortHoles = g.cutShortHoles ? g.cutShortHoles(new Set(counted), holesInPlay, ended) : new Set<number>();
   const outcome = computeSkins({
     holesInPlay,
     competitors,
@@ -242,8 +261,29 @@ export function evaluateSkins(data: SkinsData): SkinsEvaluation {
     ended: ended || cancelled,
     cutShortHoles,
   });
-  const pot = splitEntryPot({ entryCents: data.entryCents, playerIds: counted, winners: outcome.winners, refund: cancelled });
+  const pot = splitEntryPot({ entryCents: g.entryCents, playerIds: counted, winners: outcome.winners, refund: cancelled });
   return { status: cancelled ? 'cancelled' : ended ? 'final' : 'provisional', outcome, pot, entrants, handicaps };
+}
+
+export function evaluateSkins(data: SkinsData): SkinsEvaluation {
+  const { round } = data;
+  const fieldAtStart = new Set<string>((round.skinsField ?? []) as string[]);
+  return evaluateGame({
+    round,
+    settings: skinsSettingsOf(round),
+    entryCents: data.entryCents,
+    answers: data.answers,
+    cards: data.cards,
+    picks: data.picks,
+    roster: data.roster,
+    frozen: data.frozen,
+    lockAtMs: num(round.skinsLockAt),
+    fieldAtStart,
+    candidates: [...fieldAtStart, ...data.grouped, ...data.cards.keys(), ...data.answers.keys()],
+    // Anyone playing this round: in a group, or holding a card. Without groups, whoever was asked.
+    isPlaying: (id, hasScore) => hasScore || data.grouped.has(id) || (data.grouped.size === 0 && fieldAtStart.has(id)),
+    cutShortHoles: (inThePot, holesInPlay, ended) => holesCutShort(data, holesInPlay, inThePot, ended),
+  });
 }
 
 // What a changed card would do to the skins and the money, for the announcement of a correction.
@@ -335,7 +375,12 @@ export async function planSkinsStart(
   usage: UsageTracker,
 ): Promise<{ apply: (actorId: string, lockAtMs: number) => Record<string, unknown> }> {
   const settings = skinsSettingsOf(round);
-  if (!settings.enabled) return { apply: () => ({}) };
+  if (!settings.enabled) {
+    // No field skins, but a group may still play its own game (groupSkins.ts): everyone's handicap is fixed now all the same.
+    const fixed: Record<string, number> = {};
+    for (const [id, handicap] of eligible) if (handicap !== null) fixed[id] = handicap;
+    return { apply: () => ({ skinsIndexes: fixed, skinsRoster: [...eligible.keys()].sort() }) };
+  }
   const [groups, entries] = await Promise.all([tx.get(roundRef.collection('groups')), tx.get(roundRef.collection('skinsEntries'))]);
   usage.read(groups.size + entries.size);
   const grouped = new Set<string>();
@@ -371,12 +416,12 @@ export async function planSkinsStart(
       // A round started by a score typed a while ago: answers given since then no longer count, and each is told.
       const voided = voidedAnswers(settings, existing, new Set(field), Date.now(), lockAtMs).filter((p) => given[p.playerId] === undefined);
       logVoided(tx, tournamentRef, roundRef.id, round, voided, actorId, usage);
-      return { skinsLockAt: lockAtMs, skinsIndexes: indexes, skinsField: field };
+      return { skinsLockAt: lockAtMs, skinsIndexes: indexes, skinsField: field, skinsRoster: [...eligible.keys()].sort() };
     },
   };
 }
 
-function entryDoc(playerId: string, answers: SkinsAnswer[]) {
+export function entryDoc(playerId: string, answers: SkinsAnswer[]) {
   const last = answers[answers.length - 1];
   return {
     playerId,
@@ -388,7 +433,7 @@ function entryDoc(playerId: string, answers: SkinsAnswer[]) {
 }
 
 // Whose in or out differs when the lock is at `to` instead of `from`.
-function voidedAnswers(
+export function voidedAnswers(
   settings: SkinsSettings,
   entries: Map<string, SkinsAnswer[]>,
   field: Set<string>,
@@ -403,7 +448,7 @@ function voidedAnswers(
   });
 }
 
-function logVoided(
+export function logVoided(
   tx: Transaction,
   tournamentRef: DocumentReference,
   roundId: string,
