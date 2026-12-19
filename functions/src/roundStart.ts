@@ -115,7 +115,7 @@ export async function startRound(db: Firestore, uid: string, input: StartRoundIn
     }
     const plan = await planRoundStart(tx, tournamentRef, tournament, roundRef, round, usage, { requireAll: true, answers });
     plan.apply(uid, false);
-    hasSkins = (round.skins as { enabled?: unknown } | undefined)?.enabled === true;
+    hasSkins = (round.skins as { enabled?: unknown } | undefined)?.enabled === true || round.hasGroupSkins === true;
     return { roundId, alreadyLive: false };
   });
   // The money board lists each round with its status, so a round that goes live needs the board to say so now, not at the first score.

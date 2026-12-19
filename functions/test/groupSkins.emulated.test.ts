@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { refreshGroupSkins, setGroupSkins, setGroupSkinsEntry } from '../src/groupSkins';
 import { setGroups } from '../src/groups';
 import { joinTournament } from '../src/roster';
-import { endRound, markIncomplete } from '../src/roundEnd';
+import { correctScore, endRound, markIncomplete } from '../src/roundEnd';
 import { startRound } from '../src/roundStart';
 import { createRound } from '../src/rounds';
 import { setRoundSkins } from '../src/skins';
@@ -287,5 +287,63 @@ describe('the lock and the results', () => {
     await score(c, 'p2', 1, 5);
     expect(await refreshGroupSkins(db, c.tid, c.rid, u())).toBe(false);
     expect((await result(c, c.a))!.totalSkins).toBe(1);
+  });
+});
+
+describe('the settle-up board and a correction', () => {
+  const board = async (c: Ctx) => (await db.collection('tournaments').doc(c.tid).collection('skinsBoard').doc('current').get()).data();
+
+  async function playedWithField() {
+    const c = await setup();
+    await setRoundSkins(db, 'org', { tournamentId: c.tid, roundId: c.rid, enabled: true, participation: 'everyone', scoring: 'gross', entry: 10 }, u());
+    await set(c, 'p1', { entry: 5 });
+    await answer(c, 'p2', true);
+    await startRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    for (const [p, strokes] of [['p1', 4], ['p2', 5], ['p3', 6], ['p4', 6]] as const) await score(c, p, 1, strokes);
+    return c;
+  }
+
+  it('adds a group game to the round\'s money, one line per player', async () => {
+    const c = await playedWithField();
+    const live = (await board(c))!;
+    expect(live.final).toBe(false);
+    expect(live.rounds).toHaveLength(1);
+    expect(live.rounds[0]).toMatchObject({ potCents: 4000, groupPotCents: 1000, groupGames: 1, settled: false });
+    // Field: p1 wins the only skin, 4 x 10.00 pot. Group: p1 wins 5.00 off p2.
+    expect(live.rounds[0].nets).toEqual({ p1: 3500, p2: -1500, p3: -1000, p4: -1000 });
+    await markIncomplete(db, 'org', { tournamentId: c.tid, roundId: c.rid, allMissing: true }, u());
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    const done = (await board(c))!;
+    expect(done.final).toBe(true);
+    expect(done.rounds[0].settled).toBe(true);
+    expect(Object.values(done.players as Record<string, { balance: number }>).reduce((sum, p) => sum + p.balance, 0)).toBe(0);
+  });
+
+  it('puts a round with only a group game on the board', async () => {
+    const c = await setup();
+    await set(c, 'p1', { entry: 5 });
+    await answer(c, 'p2', true);
+    await startRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    await score(c, 'p1', 1, 4);
+    await score(c, 'p2', 1, 5);
+    const b = (await board(c))!;
+    expect(b.rounds).toHaveLength(1);
+    expect(b.rounds[0]).toMatchObject({ entryCents: 0, potCents: 0, groupPotCents: 1000, groupGames: 1 });
+    expect(b.rounds[0].nets).toEqual({ p1: 500, p2: -500 });
+    expect(b.final).toBe(false);
+  });
+
+  it('says in the correction notice when it moved a group skin', async () => {
+    const c = await setup();
+    await set(c, 'p1', { entry: 5 });
+    await answer(c, 'p2', true);
+    await startRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    await score(c, 'p1', 1, 4);
+    await score(c, 'p2', 1, 5);
+    await correctScore(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p1', hole: 1, strokes: 6, reason: 'Misread' }, u());
+    const [event] = (await db.collection('tournaments').doc(c.tid).collection('activity').where('type', '==', 'score_corrected').get()).docs.map((d) => d.data());
+    expect(event.data.skins).toBeUndefined();
+    expect(event.data.groupSkins).toMatchObject({ holes: [{ hole: 1, from: 'p1', to: 'p2' }], money: { p1: -1000, p2: 1000 } });
+    expect((await result(c, c.a))!.balances.p2.net).toBe(500);
   });
 });

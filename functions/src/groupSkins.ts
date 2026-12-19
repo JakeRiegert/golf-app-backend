@@ -15,10 +15,15 @@ import {
   logVoided,
   oneOf,
   readSkinsData,
+  SkinsData,
+  SkinsEvaluation,
+  SkinsImpact,
+  skinsImpact,
   skinsSettingsOf,
   voidedAnswers,
 } from './skins';
-import { SkinsScoring, SkinsSettings } from './skinsRules';
+import { refreshSkinsBoardSafely } from './skinsBoard';
+import { SkinsAnswer, SkinsScoring, SkinsSettings } from './skinsRules';
 import { callable, UsageTracker } from './usage';
 
 // Group skins (docs/skins-design.md): a side game inside one playing group, informal and separate from the field game.
@@ -378,30 +383,20 @@ export async function refreshGroupSkins(db: Firestore, tournamentId: string, rou
       const settings = groupSettings(game);
       const members = ((game.members ?? []) as string[]).slice().sort();
       const entryCents = num(game.entryCents) ?? 0;
-      const roundStart = new Set<string>(((data.round.skinsRoster ?? data.round.skinsField) ?? []) as string[]);
-      const result = evaluateGame({
-        round: data.round,
-        settings,
-        entryCents,
-        answers: new Map(entries.docs.map((d) => [d.id, answersOf(d.data())])),
-        cards: data.cards,
-        picks: data.picks,
-        roster: data.roster,
-        frozen: { ...data.frozen, ...((existing?.handicaps ?? {}) as Record<string, FrozenHandicap>) },
-        lockAtMs: num(game.lockAtMs),
-        fieldAtStart: roundStart,
-        candidates: members,
-        // Everyone who is in is playing: the game waits for their scores like the field game does.
-        isPlaying: () => true,
-      });
-      const inCount = Object.values(result.entrants).filter((e) => e.in).length;
-      const calledOff = inCount < GROUP_SKINS_MIN_PLAYERS;
+      const { result, calledOff } = evaluateGroupGame(
+        data,
+        game,
+        new Map(entries.docs.map((d) => [d.id, answersOf(d.data())])),
+        (existing?.handicaps ?? {}) as Record<string, FrozenHandicap>,
+      );
       const status = calledOff ? 'calledOff' : result.status;
       tx.set(resultRef, {
         game: 'group',
         groupId: gameDoc.id,
         version: GROUP_SKINS_VERSION,
         status,
+        // The round has ended or been cancelled: the amounts are final (the money board waits for this).
+        ended: data.round.status === 'finalized' || data.round.status === 'cancelled',
         basisMs,
         lockAtMs: num(game.lockAtMs),
         members,
@@ -428,10 +423,64 @@ export async function refreshGroupSkins(db: Firestore, tournamentId: string, rou
   return wroteAny;
 }
 
+// One group's game as the money and the winners stand now. Fewer than two players in at the lock means it is called off.
+export function evaluateGroupGame(
+  data: SkinsData,
+  game: DocumentData,
+  answers: Map<string, SkinsAnswer[]>,
+  frozen: Record<string, FrozenHandicap> = {},
+): { result: SkinsEvaluation; calledOff: boolean } {
+  const result = evaluateGame({
+    round: data.round,
+    settings: groupSettings(game),
+    entryCents: num(game.entryCents) ?? 0,
+    answers,
+    cards: data.cards,
+    picks: data.picks,
+    roster: data.roster,
+    frozen: { ...data.frozen, ...frozen },
+    lockAtMs: num(game.lockAtMs),
+    fieldAtStart: new Set<string>(((data.round.skinsRoster ?? data.round.skinsField) ?? []) as string[]),
+    candidates: ((game.members ?? []) as string[]).slice().sort(),
+    // Everyone who is in is playing: the game waits for their scores like the field game does.
+    isPlaying: () => true,
+  });
+  const inCount = Object.values(result.entrants).filter((e) => e.in).length;
+  return { result, calledOff: inCount < GROUP_SKINS_MIN_PLAYERS };
+}
+
+// For the announcement of a correction: what a changed card does to the group's skins and money. The reads happen
+// first (readGroupGame), the working out after, because a transaction cannot read once it has written.
+export async function readGroupGame(
+  tx: Transaction,
+  roundRef: DocumentReference,
+  groupId: string,
+  usage: UsageTracker,
+): Promise<{ game: DocumentData; answers: Map<string, SkinsAnswer[]> } | null> {
+  const gameRef = roundRef.collection('groupSkins').doc(groupId);
+  const [gameSnap, entries] = await Promise.all([tx.get(gameRef), tx.get(gameRef.collection('entries'))]);
+  usage.read(1 + entries.size);
+  const game = gameSnap.data();
+  if (!game || num(game.lockAtMs) === null) return null;
+  return { game, answers: new Map(entries.docs.map((d) => [d.id, answersOf(d.data())])) };
+}
+
+export function groupSkinsImpact(
+  read: { game: DocumentData; answers: Map<string, SkinsAnswer[]> },
+  data: SkinsData,
+  changedCards: Map<string, DocumentData>,
+): SkinsImpact | null {
+  const before = evaluateGroupGame(data, read.game, read.answers);
+  if (before.calledOff) return null;
+  const after = evaluateGroupGame({ ...data, cards: changedCards }, read.game, read.answers);
+  return skinsImpact(before.result, after.result);
+}
+
 // Derived data: a failure here must not fail the score that triggered it. It is logged and the next change rebuilds it.
 export async function refreshGroupSkinsSafely(db: Firestore, tournamentId: string, roundId: string, usage: UsageTracker): Promise<void> {
   try {
-    await refreshGroupSkins(db, tournamentId, roundId, usage);
+    // A group game's money is part of the settle-up board, so a change in it refreshes the board too.
+    if (await refreshGroupSkins(db, tournamentId, roundId, usage)) await refreshSkinsBoardSafely(db, tournamentId, usage);
   } catch (error) {
     logger.error('group_skins_failed', { event: 'group_skins_failed', tournamentId, roundId, error: String(error) });
   }

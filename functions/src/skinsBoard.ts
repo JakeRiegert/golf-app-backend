@@ -45,25 +45,45 @@ async function readBoardState(tx: Transaction, tournamentRef: DocumentReference,
     tx.get(boardRef(tournamentRef)),
   ]);
   usage.read(2 + rounds.size + payments.size);
-  const withSkins = rounds.docs.filter((d) => skinsSettingsOf(d.data()).enabled);
-  const money = await Promise.all(withSkins.map((d) => tx.get(d.ref.collection('skins').doc('fieldMoney'))));
-  usage.read(money.length);
+  // A round counts when it has field skins, or a group in it has played a skins game of its own (groupSkins.ts).
+  const candidates = rounds.docs.filter((d) => skinsSettingsOf(d.data()).enabled || d.data().hasGroupSkins === true);
+  const money = await Promise.all(
+    candidates.map(async (d) => ({
+      field: skinsSettingsOf(d.data()).enabled ? await tx.get(d.ref.collection('skins').doc('fieldMoney')) : null,
+      groups: d.data().hasGroupSkins === true ? await tx.get(d.ref.collection('groupSkinsResults')) : null,
+    })),
+  );
+  usage.read(money.reduce((sum, m) => sum + (m.field ? 1 : 0) + (m.groups ? Math.max(1, m.groups.size) : 0), 0));
 
-  const roundsOut: RoundMoney[] = withSkins.map((d, i) => {
+  const roundsOut: RoundMoney[] = [];
+  candidates.forEach((d, i) => {
     const round = d.data();
-    const stored = money[i].data() as DocumentData | undefined;
+    const fieldOn = money[i].field !== null;
+    const stored = money[i].field?.data() as DocumentData | undefined;
+    const games = money[i].groups?.docs ?? [];
+    if (!fieldOn && games.length === 0) return;
     const nets: Record<string, number> = {};
     for (const [id, b] of Object.entries((stored?.balances ?? {}) as Record<string, { net?: unknown }>)) nets[id] = num(b?.net) ?? 0;
-    return {
+    // Each group's own game adds to the same round: one line of money per player, however many games they were in.
+    let groupPotCents = 0;
+    let groupsEnded = true;
+    for (const game of games) {
+      const g = game.data();
+      groupPotCents += num(g.potCents) ?? 0;
+      if (g.ended !== true) groupsEnded = false;
+      for (const [id, b] of Object.entries((g.balances ?? {}) as Record<string, { net?: unknown }>)) nets[id] = (nets[id] ?? 0) + (num(b?.net) ?? 0);
+    }
+    roundsOut.push({
       roundId: d.id,
       number: num(round.number),
       date: typeof round.date === 'string' ? round.date : null,
       status: String(round.status ?? ''),
       entryCents: num(stored?.entryCents) ?? 0,
       potCents: num(stored?.potCents) ?? 0,
+      ...(games.length > 0 ? { groupPotCents, groupGames: games.length } : {}),
       nets,
-      settled: stored?.status === 'final',
-    };
+      settled: (!fieldOn || stored?.status === 'final') && groupsEnded,
+    });
   });
   roundsOut.sort((a, b) => (a.number ?? 0) - (b.number ?? 0) || (a.roundId < b.roundId ? -1 : 1));
 

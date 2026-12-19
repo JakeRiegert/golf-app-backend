@@ -116,6 +116,9 @@ export interface RoundMoney {
   status: string;
   entryCents: number;
   potCents: number;
+  // Group games played inside this round (groupSkins.ts): how many, and their pots added up. `nets` already includes them.
+  groupPotCents?: number;
+  groupGames?: number;
   // Each player's result for this round, in cents (positive: won money).
   nets: Record<string, number>;
   // Whether the stored money for this round is its final result (the round ended and the results were rebuilt).

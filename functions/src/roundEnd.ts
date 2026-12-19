@@ -9,6 +9,7 @@ import { MAX_REASON_LENGTH, MAX_STROKES } from './limits';
 import { playRange } from './roundRules';
 import { ROUND_STATUS } from './rounds';
 import { maxScoreFor, pickupValue, REJECTION_REASONS } from './scoreRules';
+import { groupSkinsImpact, readGroupGame } from './groupSkins';
 import { evaluateSkins, readSkinsData, skinsImpact, SkinsImpact, skinsSettingsOf } from './skins';
 import { recomputeStandings } from './standings';
 import { callable, UsageTracker } from './usage';
@@ -416,8 +417,11 @@ export async function correctScore(
     if (groupQuery.empty) throw new HttpsError('failed-precondition', 'That player is not in a group for this round');
     const groupId = groupQuery.docs[0].id;
 
-    const skinsData = skinsSettingsOf(round).enabled ? await readSkinsData(tx, tournamentRef, roundRef, usage) : null;
+    const fieldSkins = skinsSettingsOf(round).enabled;
+    const groupGame = round.hasGroupSkins === true ? await readGroupGame(tx, roundRef, groupId, usage) : null;
+    const skinsData = fieldSkins || groupGame ? await readSkinsData(tx, tournamentRef, roundRef, usage) : null;
     let impact: SkinsImpact | null = null;
+    let groupImpact: SkinsImpact | null = null;
 
     const holes = { ...((cardSnap.data()?.holes ?? {}) as Record<string, { strokes: number; kind: string; clientTime: number; id: string }>) };
     const existing = holes[String(hole)];
@@ -449,7 +453,8 @@ export async function correctScore(
     // must come before writes, so this happens first.
     if (skinsData) {
       const changedCards = new Map(skinsData.cards).set(playerId, { ...cardSnap.data(), holes });
-      impact = skinsImpact(evaluateSkins(skinsData), evaluateSkins({ ...skinsData, cards: changedCards }));
+      if (fieldSkins) impact = skinsImpact(evaluateSkins(skinsData), evaluateSkins({ ...skinsData, cards: changedCards }));
+      if (groupGame) groupImpact = groupSkinsImpact(groupGame, skinsData, changedCards);
     }
     tx.set(cardRef, { playerId, holes, thru: Object.keys(holes).length, updatedAt: FieldValue.serverTimestamp() });
     usage.wrote(2);
@@ -474,6 +479,7 @@ export async function correctScore(
         afterEnd: round.status === ENDED,
         ...(ownScore ? { flagged: true } : {}),
         ...(impact ? { skins: impact } : {}),
+        ...(groupImpact ? { groupSkins: groupImpact } : {}),
       },
     });
     return { changed: true, strokes: recorded, previous };
