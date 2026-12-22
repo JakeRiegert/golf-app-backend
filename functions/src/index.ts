@@ -28,6 +28,12 @@ export {
 } from './roundEnd';
 export { setRoundPlayersCallable as setRoundPlayers } from './roundPlayers';
 export { startRoundCallable as startRound } from './roundStart';
+export {
+  concedeHoleCallable as concedeHole,
+  setMatchDecisionCallable as setMatchDecision,
+  setRoundMatchCallable as setRoundMatch,
+  undoConcessionCallable as undoConcession,
+} from './matchActions';
 export { setRoundSkinsCallable as setRoundSkins, setSkinsEntryCallable as setSkinsEntry } from './skins';
 export { setTournamentSkinsCallable as setTournamentSkins } from './skinsPlan';
 export { setGroupSkinsCallable as setGroupSkins, setGroupSkinsEntryCallable as setGroupSkinsEntry } from './groupSkins';

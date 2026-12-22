@@ -4,6 +4,8 @@ import { buildHoleTable, NET_ALLOWANCE, playingHandicap, resolveTee } from './go
 import { refreshRoundRecapSafely } from './recap';
 import { Course, parForTable, playRange, RatingTable } from './roundRules';
 import { refreshGroupSkinsSafely } from './groupSkins';
+import { refreshMatchSafely } from './match';
+import { matchSettingsOf } from './matchRules';
 import { refreshSkinsSafely, skinsSettingsOf } from './skins';
 import { PlayerLine, strokePlayStandings } from './strokePlay';
 import { refreshTournamentStandings } from './tournamentStandings';
@@ -199,6 +201,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   await refreshTournamentStandings(db, tournamentId, usage);
   if (skinsSettingsOf(round).enabled) await refreshSkinsSafely(db, tournamentId, roundId, usage);
   if (round.hasGroupSkins === true) await refreshGroupSkinsSafely(db, tournamentId, roundId, usage);
+  if (matchSettingsOf(round).enabled) await refreshMatchSafely(db, tournamentId, roundId, usage);
   // An ended round gets its recap built (and rebuilt after every admin correction); it skips itself when up to date.
   if (round.status === 'finalized') await refreshRoundRecapSafely(db, tournamentId, roundId, usage);
   return { written, ...(written ? {} : { skipped: 'upToDate' as const }), rows: rows.length, docsRead };

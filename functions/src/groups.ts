@@ -5,13 +5,13 @@ import { announce, logActivity } from './activity';
 import { assertAdmin, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
 import { MAX_GROUPS_PER_ROUND } from './limits';
-import { cleanGroups, GroupInput, playRange, sameValue, Side } from './roundRules';
+import { cleanGroups, GroupInput, MatchSpec, playRange, sameValue } from './roundRules';
 import { ROUND_STATUS } from './rounds';
 import { callable, UsageTracker } from './usage';
 
 // Groups: who plays together, and when (docs/rounds-data-model.md, section 2.2).
 //   tournaments/{id}/rounds/{roundId}/groups/{groupId}
-//     order, playerIds, teeTime (UTC instant or null), teeHole, sides (two { playerIds } objects, or null)
+//     order, playerIds, teeTime (UTC instant or null), teeHole, matches (a list of { id, sides: two { playerIds } objects })
 // Written only here (clients read them, security rules). The groups of a round are always replaced as a
 // whole, in one transaction, so the list is never half changed.
 
@@ -27,7 +27,7 @@ export interface GroupView {
   playerIds: string[];
   teeTime: string | null;
   teeHole: number;
-  sides: Side[] | null;
+  matches: MatchSpec[];
 }
 
 // Admin: set the round's groups. The list replaces what is there: a group given with its existing id keeps
@@ -130,6 +130,10 @@ export async function setGroups(
       const order = index + 1;
       const ref = group.id ? groupsRef.doc(group.id) : groupsRef.doc();
       const previous = group.id ? existingById.get(group.id) : undefined;
+      // A match keeps its id when it is sent back; a new one gets one here (a concession points at it).
+      // Matches left out of the input stay as they are, as long as their players are still in the group.
+      const keptMatches = ((previous?.matches ?? []) as MatchSpec[]).filter((m) => m.sides.every((side) => side.playerIds.every((id) => group.playerIds.includes(id))));
+      const matches: MatchSpec[] = group.matches === null ? keptMatches : group.matches.map((m) => ({ id: m.id ?? groupsRef.doc().id, sides: m.sides }));
       if (group.id) kept.add(group.id);
       const teeTimeMs = group.teeTime ? group.teeTime.getTime() : null;
       const now = {
@@ -137,7 +141,7 @@ export async function setGroups(
         playerIds: group.playerIds,
         teeTimeMs,
         teeHole: group.teeHole,
-        sides: group.sides,
+        matches,
       };
       const before = previous
         ? {
@@ -145,7 +149,7 @@ export async function setGroups(
             playerIds: previous.playerIds as string[],
             teeTimeMs: previous.teeTime ? (previous.teeTime as Timestamp).toMillis() : null,
             teeHole: previous.teeHole as number,
-            sides: (previous.sides as Side[] | null) ?? null,
+            matches: ((previous.matches ?? []) as MatchSpec[]).map((m) => ({ id: m.id, sides: m.sides })),
           }
         : null;
 
@@ -168,7 +172,7 @@ export async function setGroups(
             playerIds: group.playerIds,
             teeTime: group.teeTime ? Timestamp.fromDate(group.teeTime) : null,
             teeHole: group.teeHole,
-            sides: group.sides,
+            matches,
             ...(before ? {} : { createdAt: FieldValue.serverTimestamp() }),
             updatedAt: FieldValue.serverTimestamp(),
           },
@@ -180,7 +184,7 @@ export async function setGroups(
         playerIds: group.playerIds,
         teeTime: group.teeTime ? group.teeTime.toISOString() : null,
         teeHole: group.teeHole,
-        sides: group.sides,
+        matches,
       });
     });
     const removed = existing.docs.filter((doc) => !kept.has(doc.id));
@@ -266,10 +270,9 @@ export async function planGroupRemoval(
           const update: Record<string, unknown> = {};
           if (after.length !== before.length) {
             update.playerIds = after;
-            // Match-play sides name players too; a side left empty makes the pairing meaningless, so it is cleared.
-            const sides = (data.sides as Side[] | null) ?? null;
-            const trimmed = sides ? sides.map((side) => ({ playerIds: side.playerIds.filter((id) => id !== playerId) })) : null;
-            update.sides = trimmed && trimmed.every((side) => side.playerIds.length > 0) ? trimmed : null;
+            // A match names players too; one that loses a player is no longer a match, so it is dropped.
+            const matches = ((data.matches ?? []) as MatchSpec[]).filter((m) => !m.sides.some((side) => side.playerIds.includes(playerId)));
+            if (matches.length !== ((data.matches ?? []) as MatchSpec[]).length) update.matches = matches;
           }
           if (data.order !== order) update.order = order;
           if (Object.keys(update).length > 0) {

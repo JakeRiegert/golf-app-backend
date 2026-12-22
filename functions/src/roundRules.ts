@@ -439,12 +439,28 @@ export interface Side {
   playerIds: string[];
 }
 
+// One match inside a group: two sides of the same size, for example two singles matches in a foursome (A v B and
+// C v D) or one best-ball match (A and B v C and D). The id is kept when a group is saved again, because a
+// concession and the organizer's decisions point at it; a new match gets its id from the server.
+export interface MatchSpecInput {
+  id?: string;
+  sides?: Side[];
+}
+
+export interface MatchSpec {
+  id: string | null;
+  sides: [Side, Side];
+}
+
 export interface GroupInput {
   id?: string;
   playerIds?: string[];
   teeTime?: string | null;
   teeHole?: number;
-  sides?: Side[] | null;
+  // Left out: the group keeps the matches it has. null or []: no matches.
+  matches?: MatchSpecInput[] | null;
+  // The field a client used before matches existed; accepted and ignored so an old page can still save a group.
+  sides?: unknown;
 }
 
 export interface CleanGroup {
@@ -452,15 +468,19 @@ export interface CleanGroup {
   playerIds: string[];
   teeTime: Date | null;
   teeHole: number;
-  sides: Side[] | null;
+  // null when the input did not mention matches (keep the group's existing ones).
+  matches: MatchSpec[] | null;
 }
+
+export const MAX_MATCHES_PER_GROUP = 4;
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 // Validates the shape of a whole group list. Whether the players are really on the roster is checked by
 // the function (it needs the database). Players may appear in only one group, a group holds 1 to
-// maxGroupSize players, a group starts on a hole that is in play (the first hole by default), and sides (for
-// match play) are two non-empty, separate sets of that group's own players.
+// maxGroupSize players, a group starts on a hole that is in play (the first hole by default), and its matches (for
+// match play) each have two non-empty sides of the same size made of that group's own players, no player in more
+// than one match.
 export function cleanGroups(
   value: unknown,
   opts: { maxGroupSize: number; firstHole: number; range: PlayRange; skippedHoles: number[]; maxGroups: number },
@@ -472,7 +492,7 @@ export function cleanGroups(
   return value.map((raw: unknown, i: number): CleanGroup => {
     const label = `group ${i + 1}`;
     if (!isPlainObject(raw)) return bad(`${label} must be an object`);
-    onlyKeys(label, raw, ['id', 'playerIds', 'teeTime', 'teeHole', 'sides']);
+    onlyKeys(label, raw, ['id', 'playerIds', 'teeTime', 'teeHole', 'matches', 'sides']);
 
     let id: string | null = null;
     if (raw.id !== undefined && raw.id !== null) {
@@ -498,26 +518,42 @@ export function cleanGroups(
     }
     if (opts.skippedHoles.includes(teeHole as number)) bad(`${label}: cannot start on hole ${teeHole}, which is out of play`);
 
-    let sides: Side[] | null = null;
-    if (raw.sides !== undefined && raw.sides !== null) {
-      if (!Array.isArray(raw.sides) || raw.sides.length !== 2) bad(`${label}: sides must be two sides, like [{ playerIds: [...] }, { playerIds: [...] }]`);
-      const used = new Set<string>();
-      sides = (raw.sides as unknown[]).map((side): Side => {
-        if (!isPlainObject(side)) return bad(`${label}: each side must be an object with playerIds`);
-        onlyKeys(`${label} side`, side, ['playerIds']);
-        if (!Array.isArray(side.playerIds) || side.playerIds.length === 0) bad(`${label}: each side needs at least one player`);
-        return {
-          playerIds: (side.playerIds as unknown[]).map((player) => {
-            if (typeof player !== 'string' || !(playerIds as string[]).includes(player)) {
-              bad(`${label}: a side lists a player who is not in the group`);
-            }
-            if (used.has(player as string)) bad(`${label}: a player is on both sides`);
-            used.add(player as string);
-            return player as string;
-          }),
-        };
-      });
+    const matches: MatchSpec[] | null = raw.matches === undefined ? null : [];
+    if (raw.matches !== undefined && raw.matches !== null) {
+      if (!Array.isArray(raw.matches)) bad(`${label}: matches must be a list`);
+      if ((raw.matches as unknown[]).length > MAX_MATCHES_PER_GROUP) bad(`${label}: at most ${MAX_MATCHES_PER_GROUP} matches in a group`);
+      const inAMatch = new Set<string>();
+      const matchIds = new Set<string>();
+      for (const rawMatch of raw.matches as unknown[]) {
+        if (!isPlainObject(rawMatch)) return bad(`${label}: each match must be an object with sides`);
+        onlyKeys(`${label} match`, rawMatch, ['id', 'sides']);
+        let matchId: string | null = null;
+        if (rawMatch.id !== undefined && rawMatch.id !== null) {
+          if (typeof rawMatch.id !== 'string' || !ID_PATTERN.test(rawMatch.id)) bad(`${label}: a match id is not valid`);
+          if (matchIds.has(rawMatch.id as string)) bad(`${label}: a match id appears twice`);
+          matchIds.add(rawMatch.id as string);
+          matchId = rawMatch.id as string;
+        }
+        if (!Array.isArray(rawMatch.sides) || rawMatch.sides.length !== 2) bad(`${label}: a match needs two sides, like [{ playerIds: [...] }, { playerIds: [...] }]`);
+        const sides = (rawMatch.sides as unknown[]).map((side): Side => {
+          if (!isPlainObject(side)) return bad(`${label}: each side must be an object with playerIds`);
+          onlyKeys(`${label} side`, side, ['playerIds']);
+          if (!Array.isArray(side.playerIds) || side.playerIds.length === 0) bad(`${label}: each side needs at least one player`);
+          return {
+            playerIds: (side.playerIds as unknown[]).map((player) => {
+              if (typeof player !== 'string' || !(playerIds as string[]).includes(player)) {
+                bad(`${label}: a side lists a player who is not in the group`);
+              }
+              if (inAMatch.has(player as string)) bad(`${label}: a player is in more than one match, or on both sides`);
+              inAMatch.add(player as string);
+              return player as string;
+            }),
+          };
+        });
+        if (sides[0].playerIds.length !== sides[1].playerIds.length) bad(`${label}: the two sides of a match must be the same size`);
+        matches!.push({ id: matchId, sides: [sides[0], sides[1]] });
+      }
     }
-    return { id, playerIds: playerIds as string[], teeTime, teeHole: teeHole as number, sides };
+    return { id, playerIds: playerIds as string[], teeTime, teeHole: teeHole as number, matches };
   });
 }

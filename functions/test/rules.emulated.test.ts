@@ -95,6 +95,8 @@ beforeEach(async () => {
       await setDoc(doc(round, 'groupSkins', 'g1'), { groupId: 'g1', entryCents: 500, lockAtMs: null });
       await setDoc(doc(round, 'groupSkins', 'g1', 'entries', 'mem'), { playerId: 'mem', in: true });
       await setDoc(doc(round, 'groupSkinsResults', 'g1'), { game: 'group', potCents: 1000 });
+      await setDoc(doc(round, 'standings', 'match'), { formatId: 'match', matches: [] });
+      await setDoc(doc(round, 'concessions', 'm1_3'), { matchId: 'm1', hole: 3, side: 0 });
       await setDoc(doc(db, 'tournaments', tid, 'skinsBoard', 'current'), { final: true, transfers: [] });
       await setDoc(doc(db, 'tournaments', tid, 'skinsPayments', 'pay1'), { fromId: 'mem', toId: 'org', cents: 1000 });
       await setDoc(doc(db, 'tournaments', tid, 'standings', 'strokePlay'), { formatId: 'strokePlay', rows: [] });
@@ -247,6 +249,27 @@ describe('group skins', () => {
       await assertFails(getDoc(doc(as('mem'), ...groupDocs('t3')[0]))); // suspended
       await assertFails(setDoc(doc(as('org'), ...path), { hacked: true }));
       await assertFails(setDoc(doc(as('mem'), ...path), { hacked: true }));
+    }
+  });
+});
+
+describe('match play', () => {
+  const path = (tid: string, ...rest: string[]) => ['tournaments', tid, 'rounds', 'r1', ...rest] as unknown as [string, ...string[]];
+
+  it('shows the match results like the leaderboard, spectators of a public tournament included', async () => {
+    for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t2', 'standings', 'match'))));
+    await assertSucceeds(getDoc(doc(as('stranger'), ...path('t2', 'standings', 'match'))));
+    await assertFails(getDoc(doc(anon(), ...path('t2', 'standings', 'match'))));
+    await assertFails(getDoc(doc(as('stranger'), ...path('t1', 'standings', 'match'))));
+  });
+
+  it('keeps the conceded holes to the roster and the admins, and lets nobody write anything', async () => {
+    for (const uid of ['org', 'co', 'mem']) await assertSucceeds(getDoc(doc(as(uid), ...path('t2', 'concessions', 'm1_3'))));
+    await assertFails(getDoc(doc(as('stranger'), ...path('t2', 'concessions', 'm1_3'))));
+    await assertFails(getDoc(doc(anon(), ...path('t2', 'concessions', 'm1_3'))));
+    for (const uid of ['org', 'mem']) {
+      await assertFails(setDoc(doc(as(uid), ...path('t2', 'concessions', 'm1_4')), { matchId: 'm1', hole: 4, side: 1 }));
+      await assertFails(setDoc(doc(as(uid), ...path('t2', 'standings', 'match')), { hacked: true }));
     }
   });
 });

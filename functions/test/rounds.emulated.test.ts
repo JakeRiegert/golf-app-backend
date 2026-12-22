@@ -445,12 +445,29 @@ describe('setGroups', () => {
     expect(await feedOf(tid, 'tee_time_changed')).toHaveLength(2);
   });
 
-  it('saves sides for match play', async () => {
+  it('saves matches inside a group, gives new ones an id and keeps it when the group is saved again', async () => {
     const { tid, rid } = await oneRound();
-    const sides = [{ playerIds: ['p1', 'p2'] }, { playerIds: ['p3', 'p4'] }];
-    const { groups } = await call(tid, rid, [{ playerIds: ['p1', 'p2', 'p3', 'p4'], sides }]);
-    expect(groups[0].sides).toEqual(sides);
-    expect((await groupDocs(tid, rid))[0].sides).toEqual(sides);
+    const matches = [
+      { sides: [{ playerIds: ['p1'] }, { playerIds: ['p2'] }] },
+      { sides: [{ playerIds: ['p3'] }, { playerIds: ['p4'] }] },
+    ];
+    const { groups } = await call(tid, rid, [{ playerIds: ['p1', 'p2', 'p3', 'p4'], matches }]);
+    expect(groups[0].matches).toHaveLength(2);
+    const ids = groups[0].matches.map((m: { id: string }) => m.id);
+    expect(new Set(ids).size).toBe(2);
+    expect((await groupDocs(tid, rid))[0].matches).toEqual(groups[0].matches);
+    // Saved again with their ids, the matches keep them.
+    const again = await call(tid, rid, [{ id: groups[0].id, playerIds: ['p1', 'p2', 'p3', 'p4'], matches: groups[0].matches }]);
+    expect(again.groups[0].matches.map((m: { id: string }) => m.id)).toEqual(ids);
+    // Saved again without saying anything about matches (an older page, a tee-time edit): they stay.
+    const quiet = await call(tid, rid, [{ id: groups[0].id, playerIds: ['p1', 'p2', 'p3', 'p4'], teeHole: 1 }]);
+    expect(quiet.groups[0].matches).toEqual(groups[0].matches);
+    // A match whose player was moved out of the group goes.
+    const moved = await call(tid, rid, [{ id: groups[0].id, playerIds: ['p1', 'p2', 'p3'] }]);
+    expect(moved.groups[0].matches.map((m: { id: string }) => m.id)).toEqual([ids[0]]);
+    // Sent as an empty list, they are cleared.
+    const cleared = await call(tid, rid, [{ id: groups[0].id, playerIds: ['p1', 'p2', 'p3'], matches: [] }]);
+    expect(cleared.groups[0].matches).toEqual([]);
   });
 
   it('refuses a player who is not on the roster, or who was removed, and changes nothing', async () => {

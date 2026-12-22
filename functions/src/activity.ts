@@ -58,6 +58,10 @@ export const ACTIVITY_TYPES = [
   'skins_payment_undone',
   'skins_money_visibility_changed',
   'group_skins_moved',
+  'match_settings_changed',
+  'hole_conceded',
+  'concession_undone',
+  'match_decision_set',
 ] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
@@ -103,6 +107,11 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   skins_plan_changed: 'changes',
   skins_entry_set: 'changes',
   group_skins_moved: 'scoring',
+  match_settings_changed: 'changes',
+  // A concession gives a point away, so everyone in the tournament can see who conceded what.
+  hole_conceded: 'scoring',
+  concession_undone: 'scoring',
+  match_decision_set: 'scoring',
   skins_answer_voided: 'changes',
   skins_payment_received: 'changes',
   skins_payment_undone: 'changes',
@@ -142,6 +151,10 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   skins_plan_changed: 'The organizer set skins for the whole event. Rounds not started take it; answers clear if the terms changed.',
   skins_entry_set: 'The organizer answered in or out of skins for a player.',
   group_skins_moved: 'A correction moved a skin or money inside a playing group. Only the players it moved and the organizers see it.',
+  match_settings_changed: "A round's match play was turned on, off or changed (net or gross, the points). The old and new settings are shown.",
+  hole_conceded: 'A side conceded a hole in a match. The hole goes to the other side, whatever the scores; the scores themselves stay on the cards.',
+  concession_undone: 'A conceded hole was taken back, so the hole is decided by the scores again.',
+  match_decision_set: 'The organizer decided how an unfinished part of a match counts: the point to the leader, split, or dropped.',
   skins_answer_voided: 'A score typed earlier arrived late, so a skins answer given after it no longer counts.',
   skins_payment_received: 'A skins payment was marked received. Only the payer, the person paid and the organizers see it.',
   skins_payment_undone: 'A skins payment that was marked received was taken back, so it is owed again.',

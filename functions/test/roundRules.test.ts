@@ -322,7 +322,7 @@ describe('groups', () => {
   it('accepts groups of different sizes and defaults the starting hole', () => {
     const groups = cleanGroups([{ playerIds: ['a', 'b', 'c', 'd'] }, { playerIds: ['e', 'f', 'g'] }, { playerIds: ['h'] }], opts);
     expect(groups.map((g) => g.playerIds.length)).toEqual([4, 3, 1]);
-    expect(groups.every((g) => g.teeHole === 1 && g.teeTime === null && g.sides === null && g.id === null)).toBe(true);
+    expect(groups.every((g) => g.teeHole === 1 && g.teeTime === null && g.matches === null && g.id === null)).toBe(true);
   });
 
   it('starts a back-nine round on hole 10 by default', () => {
@@ -353,15 +353,26 @@ describe('groups', () => {
     invalid(() => cleanGroups([{ playerIds: ['a'], teeHole: 1 }], { ...opts, firstHole: 10, range: playRange(10, 9) }), 'from 10 to 18');
   });
 
-  it('checks the sides: two separate non-empty sets of the group\'s own players', () => {
+  it('checks the matches: two same-size sides of the group\'s own players, no player in two matches', () => {
     const side = (...playerIds: string[]) => ({ playerIds });
-    const ok = cleanGroups([{ playerIds: ['a', 'b', 'c', 'd'], sides: [side('a', 'b'), side('c', 'd')] }], opts);
-    expect(ok[0].sides).toEqual([side('a', 'b'), side('c', 'd')]);
-    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], sides: [side('a'), side('x')] }], opts), 'not in the group');
-    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], sides: [side('a'), side('a')] }], opts), 'both sides');
-    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], sides: [side('a'), side()] }], opts), 'each side');
-    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], sides: [side('a')] }], opts), 'two sides');
-    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], sides: [['a'], ['b']] as never }], opts), 'each side must be an object');
+    const four = ['a', 'b', 'c', 'd'];
+    const best = cleanGroups([{ playerIds: four, matches: [{ sides: [side('a', 'b'), side('c', 'd')] }] }], opts);
+    expect(best[0].matches).toEqual([{ id: null, sides: [side('a', 'b'), side('c', 'd')] }]);
+    // Two singles matches inside one foursome, one of them keeping an id it already had.
+    const singles = cleanGroups([{ playerIds: four, matches: [{ id: 'm1', sides: [side('a'), side('b')] }, { sides: [side('c'), side('d')] }] }], opts);
+    expect(singles[0].matches!.map((m) => m.id)).toEqual(['m1', null]);
+    expect(cleanGroups([{ playerIds: four }], opts)[0].matches).toBeNull();
+    expect(cleanGroups([{ playerIds: four, matches: [] }], opts)[0].matches).toEqual([]);
+    // The old `sides` field is accepted and ignored.
+    expect(cleanGroups([{ playerIds: four, sides: null }], opts)[0].matches).toBeNull();
+    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], matches: [{ sides: [side('a'), side('x')] }] }], opts), 'not in the group');
+    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], matches: [{ sides: [side('a'), side('a')] }] }], opts), 'more than one match');
+    invalid(() => cleanGroups([{ playerIds: four, matches: [{ sides: [side('a'), side('b')] }, { sides: [side('a'), side('c')] }] }], opts), 'more than one match');
+    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], matches: [{ sides: [side('a'), side()] }] }], opts), 'each side');
+    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], matches: [{ sides: [side('a')] }] }], opts), 'two sides');
+    invalid(() => cleanGroups([{ playerIds: ['a', 'b', 'c'], matches: [{ sides: [side('a', 'b'), side('c')] }] }], opts), 'same size');
+    invalid(() => cleanGroups([{ playerIds: ['a', 'b'], matches: [{ sides: [['a'], ['b']] as never }] }], opts), 'each side must be an object');
+    invalid(() => cleanGroups([{ playerIds: four, matches: [{ id: 'x', sides: [side('a'), side('b')] }, { id: 'x', sides: [side('c'), side('d')] }] }], opts), 'appears twice');
   });
 
   it('limits the number of groups', () => {

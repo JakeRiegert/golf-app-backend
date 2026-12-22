@@ -6,6 +6,8 @@ import { cleanHandicap } from './assignment';
 import { assertAdmin, isAdminOf, readActiveTournament, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
 import { MAX_REASON_LENGTH, MAX_STROKES } from './limits';
+import { evaluateRoundMatches, pendingParts, readMatchData } from './match';
+import { Decision, matchSettingsOf } from './matchRules';
 import { playRange } from './roundRules';
 import { ROUND_STATUS } from './rounds';
 import { maxScoreFor, pickupValue, REJECTION_REASONS } from './scoreRules';
@@ -286,7 +288,13 @@ export const markIncompleteCallable = callable<MarkIncompleteInput, MarkedIncomp
 export interface EndRoundInput {
   tournamentId?: string;
   roundId?: string;
+  // Match play: what happens to each part of a match that is not finished (keyed `${matchId}_${part}`), or one answer for
+  // all of them. Ending a round with an unfinished match part and no answer for it is refused: the organizer must choose.
+  matchDecisions?: Record<string, string>;
+  matchDecisionAll?: string;
 }
+
+const MATCH_DECISIONS: readonly string[] = ['leader', 'halve', 'drop'];
 
 export interface EndedRound {
   roundId: string;
@@ -326,6 +334,33 @@ export async function endRound(db: Firestore, uid: string, input: EndRoundInput,
       );
     }
     const incompleteCards = statuses.filter((s) => s.marked && s.missing.length > 0).length;
+
+    // Match play: every part of a match that was not played out needs the organizer's decision before the round can end.
+    const decisionFields: Record<string, unknown> = {};
+    const decided: { matchId: string; part: string; decision: string }[] = [];
+    if (matchSettingsOf(round).enabled) {
+      const data = await readMatchData(tx, tournamentRef, roundRef, usage);
+      const pending = data ? pendingParts(evaluateRoundMatches(data, { ended: true })) : [];
+      const chosen = (key: string): Decision | null => {
+        const value = input.matchDecisions?.[key] ?? input.matchDecisionAll;
+        if (value === undefined) return null;
+        if (!MATCH_DECISIONS.includes(value)) throw new HttpsError('invalid-argument', "A match decision must be 'leader', 'halve' or 'drop'");
+        return value as Decision;
+      };
+      const missing = pending.filter((part) => chosen(part.key) === null);
+      if (missing.length > 0) {
+        throw new HttpsError(
+          'failed-precondition',
+          `${missing.length} match ${missing.length === 1 ? 'part is' : 'parts are'} not finished. Choose what happens to ${missing.length === 1 ? 'it' : 'each'} before ending the round: the point to the leader, split, or dropped.`,
+          { matchPending: missing },
+        );
+      }
+      for (const part of pending) {
+        const decision = chosen(part.key) as Decision;
+        decisionFields[`matchDecisions.${part.key}`] = { decision, by: uid, at: FieldValue.serverTimestamp() };
+        decided.push({ matchId: part.matchId, part: part.part, decision });
+      }
+    }
     // `reviewStartedAt` is what the score inbox compares a phone's entry time with: an entry typed before the round
     // ended is kept (flagged late), one typed after is refused.
     tx.update(roundRef, {
@@ -334,6 +369,7 @@ export async function endRound(db: Firestore, uid: string, input: EndRoundInput,
       finalizedAt: FieldValue.serverTimestamp(),
       reviewStartedAt: FieldValue.serverTimestamp(),
       amendments: 0,
+      ...decisionFields,
       updatedAt: FieldValue.serverTimestamp(),
     });
     usage.wrote();
@@ -341,7 +377,7 @@ export async function endRound(db: Firestore, uid: string, input: EndRoundInput,
       type: 'round_ended',
       actorId: uid,
       level: 'all',
-      data: { roundId, number: round.number ?? null, incompleteCards },
+      data: { roundId, number: round.number ?? null, incompleteCards, ...(decided.length > 0 ? { matchDecisions: decided } : {}) },
     });
     return { alreadyEnded: false, incompleteCards };
   });

@@ -208,6 +208,13 @@ service cloud.firestore {
           allow write: if false;
         }
 
+        // Match play (written only by functions, see match.ts and matchActions.ts). The results are the standings document
+        // named match (same audience as the leaderboard, matched above). A conceded hole is for roster members and admins.
+        match /concessions/{cid} {
+          allow read: if canViewPrivate(tid);
+          allow write: if false;
+        }
+
         // The round recap (written only by functions, see recap.ts). The summary (winner, the hole breakdown,
         // highlights) has the same audience as the leaderboard, spectators of a public tournament included. The
         // per-hole documents (every player's score) and each player's own recap with their playing group are for

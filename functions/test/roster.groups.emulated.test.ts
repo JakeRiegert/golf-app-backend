@@ -99,18 +99,29 @@ describe('removePlayer and groups', () => {
     expect(event.data).toMatchObject({ removed: 1, changed: 1, groups: 2 });
   });
 
-  it('match-play sides are trimmed, and cleared when a side would be empty', async () => {
+  it('a match that loses a player is dropped; the other match in the group stays', async () => {
     const { tid, rid } = await setup();
     await setGroups(
       db,
       'org1',
-      { tournamentId: tid, roundId: rid, groups: [{ playerIds: ['p1', 'p2', 'p3', 'p4'], sides: [{ playerIds: ['p1', 'p2'] }, { playerIds: ['p3', 'p4'] }] }] as never },
+      {
+        tournamentId: tid,
+        roundId: rid,
+        groups: [
+          {
+            playerIds: ['p1', 'p2', 'p3', 'p4'],
+            matches: [{ sides: [{ playerIds: ['p1'] }, { playerIds: ['p2'] }] }, { sides: [{ playerIds: ['p3'] }, { playerIds: ['p4'] }] }],
+          },
+        ],
+      } as never,
       u(),
     );
     await removePlayer(db, 'org1', { tournamentId: tid, playerId: 'p2' }, u());
-    expect((await groupsOf(tid, rid))[0].sides).toEqual([{ playerIds: ['p1'] }, { playerIds: ['p3', 'p4'] }]);
-    await removePlayer(db, 'org1', { tournamentId: tid, playerId: 'p1' }, u());
-    expect((await groupsOf(tid, rid))[0].sides).toBeNull();
+    const left = (await groupsOf(tid, rid))[0].matches;
+    expect(left).toHaveLength(1);
+    expect(left[0].sides).toEqual([{ playerIds: ['p3'] }, { playerIds: ['p4'] }]);
+    await removePlayer(db, 'org1', { tournamentId: tid, playerId: 'p3' }, u());
+    expect((await groupsOf(tid, rid))[0].matches).toEqual([]);
   });
 
   it('only touches rounds that hold the player, and leaves a round with no groups alone', async () => {
