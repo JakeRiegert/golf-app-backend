@@ -479,9 +479,23 @@ export async function correctScore(
         afterEnd: round.status === ENDED,
         ...(ownScore ? { flagged: true } : {}),
         ...(impact ? { skins: impact } : {}),
-        ...(groupImpact ? { groupSkins: groupImpact } : {}),
       },
     });
+    // A group game's money is the group's business: the correction line everyone reads says nothing about it. Each player
+    // it moved (and the organizers) gets their own note instead.
+    if (groupImpact) {
+      const moved = new Set(Object.keys(groupImpact.money));
+      if (moved.size === 0) for (const h of groupImpact.holes) for (const id of [h.from, h.to]) if (id) moved.add(id);
+      for (const id of [...moved].sort()) {
+        logActivity(tx, tournamentRef, usage, {
+          type: 'group_skins_moved',
+          actorId: uid,
+          level: 'affected',
+          targetPlayerId: id,
+          data: { roundId, number: round.number ?? null, hole, correctedPlayerId: playerId, groupSkins: groupImpact },
+        });
+      }
+    }
     return { changed: true, strokes: recorded, previous };
   });
   if (outcome.changed) await recomputeStandings(db, tournamentId, roundId, usage);

@@ -343,7 +343,15 @@ describe('the settle-up board and a correction', () => {
     await correctScore(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p1', hole: 1, strokes: 6, reason: 'Misread' }, u());
     const [event] = (await db.collection('tournaments').doc(c.tid).collection('activity').where('type', '==', 'score_corrected').get()).docs.map((d) => d.data());
     expect(event.data.skins).toBeUndefined();
-    expect(event.data.groupSkins).toMatchObject({ holes: [{ hole: 1, from: 'p1', to: 'p2' }], money: { p1: -1000, p2: 1000 } });
+    // Nothing about the group's money goes in the line the whole roster reads...
+    expect(event.data.groupSkins).toBeUndefined();
+    // ...each player it moved gets a note of their own, visible to them and the organizers only.
+    const notes = (await db.collection('tournaments').doc(c.tid).collection('activity').where('type', '==', 'group_skins_moved').get()).docs.map((d) => d.data());
+    expect(notes.map((n) => n.targetPlayerId).sort()).toEqual(['p1', 'p2']);
+    for (const n of notes) {
+      expect(n.level).toBe('affected');
+      expect(n.data).toMatchObject({ hole: 1, correctedPlayerId: 'p1', groupSkins: { holes: [{ hole: 1, from: 'p1', to: 'p2' }], money: { p1: -1000, p2: 1000 } } });
+    }
     expect((await result(c, c.a))!.balances.p2.net).toBe(500);
   });
 });

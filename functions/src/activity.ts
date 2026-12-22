@@ -57,6 +57,7 @@ export const ACTIVITY_TYPES = [
   'skins_payment_received',
   'skins_payment_undone',
   'skins_money_visibility_changed',
+  'group_skins_moved',
 ] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
@@ -101,6 +102,7 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   skins_settings_changed: 'changes',
   skins_plan_changed: 'changes',
   skins_entry_set: 'changes',
+  group_skins_moved: 'scoring',
   skins_answer_voided: 'changes',
   skins_payment_received: 'changes',
   skins_payment_undone: 'changes',
@@ -139,6 +141,7 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   skins_settings_changed: "A round's skins were turned on, off or changed. If the terms changed, everyone answers in or out again.",
   skins_plan_changed: 'The organizer set skins for the whole event. Rounds not started take it; answers clear if the terms changed.',
   skins_entry_set: 'The organizer answered in or out of skins for a player.',
+  group_skins_moved: 'A correction moved a skin or money inside a playing group. Only the players it moved and the organizers see it.',
   skins_answer_voided: 'A score typed earlier arrived late, so a skins answer given after it no longer counts.',
   skins_payment_received: 'A skins payment was marked received. Only the payer, the person paid and the organizers see it.',
   skins_payment_undone: 'A skins payment that was marked received was taken back, so it is owed again.',
