@@ -108,7 +108,26 @@ describe('the cup announcements', () => {
     expect(decided[0].data.standings.map((s: { name: string; points: number }) => [s.name, s.points]).sort()).toEqual([['Aces', 2], ['Birdies', 0]]);
     expect((await tourDoc(c)).cup).toMatchObject({ state: 'won', leaderTeamId: c.A });
     expect(await feed(c, 'cup_dormant')).toHaveLength(1);
-  });
+  }, 120000);
+
+  it('announces a cup that finishes level, crediting the part that levelled it', async () => {
+    const c = await setup();
+    await startRound(db, 'org', base(c), u());
+    for (let h = 1; h <= 10; h++) {
+      await score(c, 'p1', h, 3);
+      await score(c, 'p2', h, 4);
+    }
+    // Birdies' p4 beats Aces' p3 the same way: one point each, nothing left to play.
+    for (let h = 1; h <= 10; h++) {
+      await score(c, 'p3', h, 4);
+      await score(c, 'p4', h, 3);
+    }
+    const decided = await feed(c, 'cup_decided');
+    expect(decided).toHaveLength(1);
+    expect(decided[0].data).toMatchObject({ leaderTeamId: null, tiedNames: expect.arrayContaining(['Aces', 'Birdies']) });
+    expect(decided[0].data.sealed.map((s: { playerId: string }) => s.playerId)).toEqual(['p4']);
+    expect((await tourDoc(c)).cup).toMatchObject({ state: 'tied' });
+  }, 120000);
 
   it('stays quiet when a round still to play has no figures, and when the competition is off', async () => {
     const c = await setup();

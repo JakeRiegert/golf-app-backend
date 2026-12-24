@@ -285,7 +285,7 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
     let banner: unknown = prev?.cup && (cup.state === 'dormant' || cup.state === 'won' || cup.state === 'tied') ? (prev.cup as { banner?: unknown }).banner ?? null : null;
     for (const a of toAnnounce) {
       const sealed = fresh
-        .filter((p) => a.leaderTeamId !== null && p.winnerTeamId === a.leaderTeamId)
+        .filter((p) => (a.leaderTeamId === null ? p.winnerTeamId !== null : p.winnerTeamId === a.leaderTeamId))
         .map((p) => ({ roundId: p.roundId, number: p.number, matchId: p.matchId, key: p.key, hole: p.hole, margin: p.margin, playerId: p.playerId, winnerIds: p.winnerIds, loserIds: p.loserIds, winnerTeamName: nameOf(p.winnerTeamId) }));
       const data = { leaderTeamId: a.leaderTeamId, leaderName: nameOf(a.leaderTeamId), tiedNames: a.leaderTeamId === null ? lines.filter((l) => l.points === lines[0].points).map((l) => nameOf(l.teamId)) : [], standings, sealed };
       logActivity(tx, tournamentRef, usage, { type: a.kind === 'dormant' ? 'cup_dormant' : 'cup_decided', actorId: 'system', level: 'all', data });
