@@ -34,6 +34,7 @@ export {
   setRoundMatchCallable as setRoundMatch,
   undoConcessionCallable as undoConcession,
 } from './matchActions';
+export { setRoundTeamPointsCallable as setRoundTeamPoints, setTeamCompetitionCallable as setTeamCompetition } from './teamPoints';
 export { setRoundSkinsCallable as setRoundSkins, setSkinsEntryCallable as setSkinsEntry } from './skins';
 export { setTournamentSkinsCallable as setTournamentSkins } from './skinsPlan';
 export { setGroupSkinsCallable as setGroupSkins, setGroupSkinsEntryCallable as setGroupSkinsEntry } from './groupSkins';

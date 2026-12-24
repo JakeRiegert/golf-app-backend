@@ -6,6 +6,7 @@ import { assertAdmin, readActiveTournament, requireId, requireTournamentId } fro
 import { getDb } from './firestore';
 import { MAX_HANDICAP, MIN_HANDICAP } from './limits';
 import { callable, UsageTracker } from './usage';
+import { refreshAllTeamPointsSafely } from './teamPoints';
 
 export type AssignedBy = 'player' | 'admin' | null;
 
@@ -73,8 +74,10 @@ export async function assignTournamentPlayer(
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const memberRef = tournamentRef.collection('players').doc(playerId);
 
-  return db.runTransaction(async (tx) => {
+  let teamsOn = false;
+  const result = await db.runTransaction(async (tx) => {
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
+    teamsOn = tournament.teamCompetition?.enabled === true;
     const member = await tx.get(memberRef);
     usage.read();
     if (!member.exists) {
@@ -139,6 +142,9 @@ export async function assignTournamentPlayer(
         handicap !== undefined ? (handicap === null ? null : 'admin') : ((current.handicapSetBy as AssignedBy) ?? null),
     };
   });
+  // The team scoreboard names and counts teams, so it follows every change to them.
+  if (teamsOn) await refreshAllTeamPointsSafely(db, tournamentId, usage);
+  return result;
 }
 
 // Player: choose (or leave) my own team. Only while no admin has assigned me.
@@ -158,8 +164,10 @@ export async function chooseTeam(
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const memberRef = tournamentRef.collection('players').doc(uid);
 
-  return db.runTransaction(async (tx) => {
+  let teamsOn = false;
+  const result = await db.runTransaction(async (tx) => {
     const tournament = await readActiveTournament(tx, tournamentRef, usage);
+    teamsOn = tournament.teamCompetition?.enabled === true;
     const member = await tx.get(memberRef);
     usage.read();
     const current = member.data();
@@ -200,6 +208,9 @@ export async function chooseTeam(
       handicapSetBy: (current.handicapSetBy as AssignedBy) ?? null,
     };
   });
+  // The team scoreboard names and counts teams, so it follows every change to them.
+  if (teamsOn) await refreshAllTeamPointsSafely(db, tournamentId, usage);
+  return result;
 }
 
 export const assignTournamentPlayerCallable = callable<AssignPlayerInput, RosterAssignment>(

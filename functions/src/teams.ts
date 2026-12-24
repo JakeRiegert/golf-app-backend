@@ -6,6 +6,7 @@ import { assertAdmin, requireTournamentId } from './authz';
 import { getDb } from './firestore';
 import { MAX_TEAM_NAME_LENGTH, MAX_TEAMS_PER_TOURNAMENT } from './limits';
 import { callable, UsageTracker } from './usage';
+import { refreshAllTeamPointsSafely } from './teamPoints';
 
 export interface TeamInput {
   name?: string;
@@ -83,8 +84,10 @@ export async function createTeams(
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const teamsRef = tournamentRef.collection('teams');
 
-  return db.runTransaction(async (tx) => {
+  let teamsOn = false;
+  const result = await db.runTransaction(async (tx) => {
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
+    teamsOn = tournament.teamCompetition?.enabled === true;
     const existing = await tx.get(teamsRef);
     usage.read(existing.size);
     usage.teams(existing.size);
@@ -116,6 +119,9 @@ export async function createTeams(
     });
     return { teams: created };
   });
+  // The team scoreboard names and counts teams, so it follows every change to them.
+  if (teamsOn) await refreshAllTeamPointsSafely(db, tournamentId, usage);
+  return result;
 }
 
 // Rename a team and/or change its color. Only fields that are provided change; passing
@@ -141,8 +147,10 @@ export async function updateTeam(
   const teamsRef = tournamentRef.collection('teams');
   const teamRef = teamsRef.doc(input.teamId);
 
-  return db.runTransaction(async (tx) => {
+  let teamsOn = false;
+  const result = await db.runTransaction(async (tx) => {
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
+    teamsOn = tournament.teamCompetition?.enabled === true;
     const teams = await tx.get(teamsRef);
     usage.read(teams.size);
     usage.teams(teams.size);
@@ -182,6 +190,9 @@ export async function updateTeam(
     }
     return result;
   });
+  // The team scoreboard names and counts teams, so it follows every change to them.
+  if (teamsOn) await refreshAllTeamPointsSafely(db, tournamentId, usage);
+  return result;
 }
 
 export interface DeleteTeamInput {
@@ -216,8 +227,10 @@ export async function deleteTeam(
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const teamsRef = tournamentRef.collection('teams');
 
-  return db.runTransaction(async (tx) => {
+  let teamsOn = false;
+  const result = await db.runTransaction(async (tx) => {
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
+    teamsOn = tournament.teamCompetition?.enabled === true;
     const teams = await tx.get(teamsRef);
     usage.read(teams.size);
     usage.teams(teams.size);
@@ -251,6 +264,9 @@ export async function deleteTeam(
     });
     return { tournamentId, teamId, unassigned: members.size };
   });
+  // The team scoreboard names and counts teams, so it follows every change to them.
+  if (teamsOn) await refreshAllTeamPointsSafely(db, tournamentId, usage);
+  return result;
 }
 
 export const createTeamsCallable = callable<CreateTeamsInput, { teams: Team[] }>(

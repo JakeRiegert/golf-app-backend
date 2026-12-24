@@ -6,6 +6,7 @@ import { assertAdmin, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
 import { MAX_GROUPS_PER_ROUND } from './limits';
 import { refreshMatchSafely } from './match';
+import { refreshTeamPointsSafely } from './teamPoints';
 import { matchSettingsOf } from './matchRules';
 import { cleanGroups, GroupInput, MatchSpec, playRange, sameValue } from './roundRules';
 import { ROUND_STATUS } from './rounds';
@@ -61,8 +62,10 @@ export async function setGroups(
   const groupsRef = roundRef.collection('groups');
 
   let boardStale = false;
+  let changedGroups = false;
   const result = await db.runTransaction(async (tx) => {
     boardStale = false;
+    changedGroups = false;
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
     const roundSnap = await tx.get(roundRef);
     usage.read();
@@ -207,6 +210,7 @@ export async function setGroups(
     const removed = existing.docs.filter((doc) => !kept.has(doc.id));
 
     if (writes.length === 0 && removed.length === 0) return { groups: views };
+    changedGroups = true;
 
     for (const write of writes) {
       if (write.isNew) tx.create(write.ref, write.data);
@@ -247,6 +251,8 @@ export async function setGroups(
     return { groups: views };
   });
   if (boardStale) await refreshMatchSafely(db, tournamentId, roundId, usage);
+  // Who plays whom decides which team a match counts for.
+  if (changedGroups) await refreshTeamPointsSafely(db, tournamentId, roundId, usage);
   return result;
 }
 

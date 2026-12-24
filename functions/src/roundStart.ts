@@ -7,6 +7,7 @@ import { getDb } from './firestore';
 import { ROUND_STATUS } from './rounds';
 import { planSkinsStart } from './skins';
 import { refreshSkinsBoardSafely } from './skinsBoard';
+import { refreshTeamPointsSafely } from './teamPoints';
 import { callable, UsageTracker } from './usage';
 
 // Starting a round: scheduled -> live (docs/rounds-data-model.md, sections 2.1 and 4).
@@ -35,11 +36,14 @@ export async function planRoundStart(
   usage.read(roster.size);
   const playingHandicaps: Record<string, number> = {};
   const eligible = new Map<string, number | null>();
+  // Who was on which team when the round started: the team competition scores the round for these, whatever changes later.
+  const teamsAtStart: Record<string, string> = {};
   for (const entry of roster.docs) {
     const data = entry.data();
     if (data.withdrawn === true) continue;
     eligible.set(entry.id, typeof data.handicap === 'number' ? data.handicap : null);
     if (typeof data.handicap === 'number') playingHandicaps[entry.id] = data.handicap;
+    if (typeof data.teamId === 'string') teamsAtStart[entry.id] = data.teamId;
   }
 
   const skins = await planSkinsStart(tx, tournamentRef, roundRef, round, eligible, skinsOptions, usage);
@@ -52,6 +56,7 @@ export async function planRoundStart(
         status: ROUND_STATUS.LIVE,
         startedAt: FieldValue.serverTimestamp(),
         playingHandicaps,
+        teamsAtStart,
         updatedAt: FieldValue.serverTimestamp(),
       });
       usage.wrote();
@@ -120,6 +125,7 @@ export async function startRound(db: Firestore, uid: string, input: StartRoundIn
   });
   // The money board lists each round with its status, so a round that goes live needs the board to say so now, not at the first score.
   if (hasSkins && !started.alreadyLive) await refreshSkinsBoardSafely(db, tournamentId, usage);
+  if (!started.alreadyLive) await refreshTeamPointsSafely(db, tournamentId, roundId, usage);
   return started;
 }
 

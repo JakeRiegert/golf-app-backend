@@ -4,6 +4,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { announce, logActivity } from './activity';
 import { assertAdmin, isAdminOf, readActiveTournament, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
+import { refreshTeamPointsSafely } from './teamPoints';
 import { decisionKey, evaluateRoundMatches, readMatchData, refreshMatchSafely } from './match';
 import { Decision, MATCH_OFF, MatchSettings, matchSettingsOf, SegmentKey, SideIndex } from './matchRules';
 import { playRange, sameValue } from './roundRules';
@@ -108,6 +109,7 @@ export async function setRoundMatch(db: Firestore, uid: string, input: SetRoundM
     return next;
   });
   await refreshMatchSafely(db, tournamentId, roundId, usage);
+  await refreshTeamPointsSafely(db, tournamentId, roundId, usage);
   return settings;
 }
 
@@ -216,7 +218,10 @@ async function setConcession(db: Firestore, uid: string, input: ConcessionInput,
   if (outcome.changed) {
     // An ended round's recap and tournament leaderboard are rebuilt like after a correction; a live one only needs the match results.
     if (outcome.finalized) await recomputeStandings(db, tournamentId, roundId, usage);
-    else await refreshMatchSafely(db, tournamentId, roundId, usage);
+    else {
+      await refreshMatchSafely(db, tournamentId, roundId, usage);
+      await refreshTeamPointsSafely(db, tournamentId, roundId, usage);
+    }
   }
   return { roundId, matchId, hole: hole as number, changed: outcome.changed };
 }
