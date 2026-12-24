@@ -6,6 +6,7 @@ import { assertAdmin, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
 import { MAX_WAGER_POT_AMOUNT, Visibility } from './limits';
 import { cleanHolesPlanned, cleanMaxGroupSize, cleanScoring, DEFAULT_SCORING, sameValue, Scoring } from './roundRules';
+import { refreshTeamPotSafely } from './teamPot';
 import { cleanDate, cleanName, cleanVisibility } from './tournaments';
 import { callable, UsageTracker } from './usage';
 
@@ -111,7 +112,7 @@ export async function updateTournament(
   usage.forTournament(tournamentId);
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
 
-  return db.runTransaction(async (tx) => {
+  const result = await db.runTransaction(async (tx) => {
     const current = await assertAdmin(tx, tournamentRef, uid, usage);
 
     // Settings left out of defaultScoring keep their current value; null clears the default.
@@ -140,6 +141,15 @@ export async function updateTournament(
         // labels unnamed rounds by position in play order, which can differ from that number.
         const label = outside.name ? `"${outside.name}" (${outside.date})` : `The round on ${outside.date}`;
         throw new HttpsError('failed-precondition', `${label} is outside these dates. Move or delete that round first.`);
+      }
+    }
+
+    // The team pot's entry locks when the first round starts, so nobody finds out on day 2 that they owe more.
+    if ('wagerPotAmount' in changes && (changes.wagerPotAmount ?? null) !== (current.wagerPotAmount ?? null)) {
+      const rounds = await tx.get(tournamentRef.collection('rounds'));
+      usage.read(rounds.size);
+      if (rounds.docs.some((r) => r.data().status !== 'scheduled')) {
+        throw new HttpsError('failed-precondition', 'The team pot entry is locked once a round has started.');
       }
     }
 
@@ -203,6 +213,8 @@ export async function updateTournament(
       started,
     };
   });
+  if (input.wagerPotAmount !== undefined) await refreshTeamPotSafely(db, tournamentId, usage);
+  return result;
 }
 
 // Admin: name the co-admin, who shares the organizer's admin powers so one dead phone does not

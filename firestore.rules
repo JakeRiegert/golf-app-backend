@@ -240,6 +240,11 @@ service cloud.firestore {
         allow read: if canViewPrivate(tid) || (canView(tid) && tournamentOf(tid).get('skinsMoneyPublic', false) == true);
         allow write: if false;
       }
+      // The team pot's result (teamPot.ts), the same audience as the board it rides on.
+      match /teamPot/{docId} {
+        allow read: if canViewPrivate(tid) || (canView(tid) && tournamentOf(tid).get('skinsMoneyPublic', false) == true);
+        allow write: if false;
+      }
       match /skinsPayments/{paymentId} {
         allow read: if canViewPrivate(tid) || (canView(tid) && tournamentOf(tid).get('skinsMoneyPublic', false) == true);
         allow write: if false;

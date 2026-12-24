@@ -39,12 +39,13 @@ function boardRef(tournamentRef: DocumentReference) {
 
 // Reads everything the board is made of. Inside a transaction, as every read must be.
 async function readBoardState(tx: Transaction, tournamentRef: DocumentReference, usage: UsageTracker): Promise<BoardState> {
-  const [rounds, payments, board] = await Promise.all([
+  const [rounds, payments, board, pot] = await Promise.all([
     tx.get(tournamentRef.collection('rounds')),
     tx.get(tournamentRef.collection('skinsPayments')),
     tx.get(boardRef(tournamentRef)),
+    tx.get(tournamentRef.collection('teamPot').doc('current')),
   ]);
-  usage.read(2 + rounds.size + payments.size);
+  usage.read(3 + rounds.size + payments.size);
   // A round counts when it has field skins, or a group in it has played a skins game of its own (groupSkins.ts).
   const candidates = rounds.docs.filter((d) => skinsSettingsOf(d.data()).enabled || d.data().hasGroupSkins === true);
   const money = await Promise.all(
@@ -86,6 +87,21 @@ async function readBoardState(tx: Transaction, tournamentRef: DocumentReference,
     });
   });
   roundsOut.sort((a, b) => (a.number ?? 0) - (b.number ?? 0) || (a.roundId < b.roundId ? -1 : 1));
+  // The team pot is one more line, last: its figures are final when every round is.
+  const potData = pot.data();
+  if (potData && num(potData.potCents) !== null && (potData.potCents as number) > 0) {
+    roundsOut.push({
+      kind: 'teamPot',
+      roundId: 'teamPot',
+      number: null,
+      date: null,
+      status: potData.final === true ? 'finalized' : 'live',
+      entryCents: num(potData.entryCents) ?? 0,
+      potCents: num(potData.potCents) ?? 0,
+      nets: Object.fromEntries(Object.entries((potData.nets ?? {}) as Record<string, unknown>).map(([id, v]) => [id, num(v) ?? 0])),
+      settled: potData.final === true,
+    });
+  }
 
   const paymentsOut: PaymentDoc[] = payments.docs
     .filter((d) => d.data().undone == null)

@@ -26,6 +26,7 @@ import {
   tournamentTeams,
   TeamPointsTotals,
 } from './teamRules';
+import { refreshTeamPotSafely } from './teamPot';
 import { callable, UsageTracker } from './usage';
 
 // The team competition (docs/team-competition-design.md). Three documents:
@@ -232,6 +233,7 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
   if (tournament.teamCompetition?.enabled !== true) {
     await standingsRef.set({ version: TEAM_VERSION, enabled: false, teams: [], rounds: [], provisional: true, tied: false, updatedAt: FieldValue.serverTimestamp() });
     usage.wrote();
+    await refreshTeamPotSafely(db, tournamentId, usage);
     return;
   }
   const { teams } = await readTeams(tournamentRef, usage);
@@ -262,6 +264,7 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
     updatedAt: FieldValue.serverTimestamp(),
   });
   usage.wrote();
+  await refreshTeamPotSafely(db, tournamentId, usage);
 }
 
 // ---- the organizer's two settings ----------------------------------------------------------------------------------------
