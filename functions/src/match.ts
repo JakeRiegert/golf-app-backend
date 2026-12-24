@@ -13,6 +13,8 @@ import {
   SideIndex,
 } from './matchRules';
 import { Course, MatchSpec, parForTable, playRange, RatingTable, Side } from './roundRules';
+import { matchMoney } from './matchMoneyRules';
+import { refreshSkinsBoardSafely } from './skinsBoard';
 import { UsageTracker } from './usage';
 
 // Match play on a round (docs/match-play-design.md). One results document per round:
@@ -282,7 +284,19 @@ export async function refreshMatch(db: Firestore, tournamentId: string, roundId:
   const data = await readMatchData(null, tournamentRef, roundRef, usage);
   if (!data) return false;
   const settings = matchSettingsOf(data.round);
-  if (!settings.enabled || data.round.status === SCHEDULED || data.round.status === CANCELLED) return false;
+  const moneyRef = roundRef.collection('private').doc('matchMoney');
+  if (!settings.enabled) {
+    // Match play switched off: whatever money it had goes with it.
+    const gone = await moneyRef.get();
+    usage.read();
+    if (gone.exists) {
+      await moneyRef.delete();
+      usage.wrote();
+      await refreshSkinsBoardSafely(db, tournamentId, usage);
+    }
+    return false;
+  }
+  if (data.round.status === SCHEDULED || data.round.status === CANCELLED) return false;
 
   const matches = evaluateRoundMatches(data);
   const pending = pendingParts(matches);
@@ -310,12 +324,31 @@ export async function refreshMatch(db: Firestore, tournamentId: string, roundId:
     updatedAt: FieldValue.serverTimestamp(),
   };
 
-  return db.runTransaction(async (tx) => {
+  // The money, if the round has a stake: private (roster and organizers), one document, rebuilt with the results.
+  const money = matchMoney(
+    matches.filter((m) => m.result !== null).map((m) => ({ sides: m.sides, segments: m.result!.segments })),
+    settings.stakeCents,
+  );
+  let boardChanged = false;
+  const wrote = await db.runTransaction(async (tx) => {
+    boardChanged = false;
     const existing = (await tx.get(standingsRef)).data();
-    usage.read();
+    const moneyExisting = await tx.get(moneyRef);
+    usage.read(2);
     if (existing && existing.version === MATCH_VERSION && num(existing.basisMs) !== null && existing.basisMs >= data.basisMs) return false;
     tx.set(standingsRef, doc);
     usage.wrote();
+    if (settings.stakeCents > 0) {
+      tx.set(moneyRef, { version: MATCH_VERSION, stakeCents: settings.stakeCents, nets: money.nets, settledParts: money.settledParts, final: data.round.status === ENDED, updatedAt: FieldValue.serverTimestamp() });
+      usage.wrote();
+      boardChanged = true;
+    } else if (moneyExisting.exists) {
+      tx.delete(moneyRef);
+      usage.wrote();
+      boardChanged = true;
+    }
     return true;
   });
+  if (wrote && boardChanged) await refreshSkinsBoardSafely(db, tournamentId, usage);
+  return wrote;
 }

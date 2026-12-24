@@ -45,6 +45,7 @@ describe('settings', () => {
       pointsMode: 'one',
       values: { front: 1, back: 1, total: 1 },
       allowance: 1,
+      stakeCents: 0,
     });
   });
 

@@ -5,6 +5,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { logActivity } from './activity';
 import { assertAdmin, isAdminOf, readActiveTournament, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
+import { matchSettingsOf } from './matchRules';
 import { skinsSettingsOf } from './skins';
 import { buildBoard, mergeTransfers, MoneyBoard, Payment, RoundMoney, Transfer } from './settleRules';
 import { callable, UsageTracker } from './usage';
@@ -87,6 +88,27 @@ async function readBoardState(tx: Transaction, tournamentRef: DocumentReference,
     });
   });
   roundsOut.sort((a, b) => (a.number ?? 0) - (b.number ?? 0) || (a.roundId < b.roundId ? -1 : 1));
+  // A round with a match stake adds a line of its own: what the settled match parts have moved so far.
+  const stakeRounds = rounds.docs.filter((d) => (matchSettingsOf(d.data()).stakeCents ?? 0) > 0 && d.data().status !== 'scheduled');
+  const stakeDocs = await Promise.all(stakeRounds.map((d) => tx.get(d.ref.collection('private').doc('matchMoney'))));
+  usage.read(stakeDocs.length);
+  stakeRounds.forEach((d, i) => {
+    const stored = stakeDocs[i].data();
+    if (!stored) return;
+    const round = d.data();
+    roundsOut.push({
+      kind: 'matchMoney',
+      roundId: d.id,
+      number: num(round.number),
+      date: typeof round.date === 'string' ? round.date : null,
+      status: String(round.status ?? ''),
+      entryCents: num(stored.stakeCents) ?? 0,
+      potCents: 0,
+      nets: Object.fromEntries(Object.entries((stored.nets ?? {}) as Record<string, unknown>).map(([id, v]) => [id, num(v) ?? 0])),
+      settled: stored.final === true,
+    });
+  });
+  roundsOut.sort((a, b) => (a.kind === 'teamPot' ? 1 : 0) - (b.kind === 'teamPot' ? 1 : 0) || (a.number ?? 0) - (b.number ?? 0) || (a.roundId < b.roundId ? -1 : 1));
   // The team pot is one more line, last: its figures are final when every round is.
   const potData = pot.data();
   if (potData && num(potData.potCents) !== null && (potData.potCents as number) > 0) {

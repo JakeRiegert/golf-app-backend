@@ -110,7 +110,7 @@ export function mergeTransfers(transfers: Transfer[]): Transfer[] {
 
 export interface RoundMoney {
   // 'teamPot' for the tournament-wide team pot, which rides on the board as one more line (teamPot.ts); a round otherwise.
-  kind?: 'teamPot';
+  kind?: 'teamPot' | 'matchMoney';
   roundId: string;
   number: number | null;
   date: string | null;

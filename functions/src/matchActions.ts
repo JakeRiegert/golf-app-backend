@@ -6,7 +6,7 @@ import { assertAdmin, isAdminOf, readActiveTournament, requireId, requireTournam
 import { getDb } from './firestore';
 import { refreshTeamPointsSafely } from './teamPoints';
 import { decisionKey, evaluateRoundMatches, readMatchData, refreshMatchSafely } from './match';
-import { Decision, MATCH_OFF, MatchSettings, matchSettingsOf, SegmentKey, SideIndex } from './matchRules';
+import { Decision, MATCH_OFF, MAX_STAKE_CENTS, MatchSettings, matchSettingsOf, SegmentKey, SideIndex } from './matchRules';
 import { playRange, sameValue } from './roundRules';
 import { ROUND_STATUS } from './rounds';
 import { recomputeStandings } from './standings';
@@ -39,6 +39,8 @@ export interface SetRoundMatchInput {
   pointsMode?: string;
   values?: { front?: number; back?: number; total?: number };
   allowance?: number;
+  // Cents from each player for every point of every settled part; 0 turns the money off. Locked once the round has started.
+  stakeCents?: number;
 }
 
 function cleanValue(name: string, value: unknown): number {
@@ -53,7 +55,7 @@ function cleanValue(name: string, value: unknown): number {
 export async function setRoundMatch(db: Firestore, uid: string, input: SetRoundMatchInput, usage: UsageTracker): Promise<MatchSettings> {
   const tournamentId = requireTournamentId(input.tournamentId);
   const roundId = requireId('roundId', input.roundId);
-  rejectUnknownKeys(input, ['tournamentId', 'roundId', 'enabled', 'scoring', 'pointsMode', 'values', 'allowance']);
+  rejectUnknownKeys(input, ['tournamentId', 'roundId', 'enabled', 'scoring', 'pointsMode', 'values', 'allowance', 'stakeCents']);
   usage.forTournament(tournamentId);
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
@@ -93,9 +95,19 @@ export async function setRoundMatch(db: Firestore, uid: string, input: SetRoundM
       }
       allowance = input.allowance;
     }
+    let stakeCents = base.stakeCents;
+    if (input.stakeCents !== undefined) {
+      if (typeof input.stakeCents !== 'number' || !Number.isInteger(input.stakeCents) || input.stakeCents < 0 || input.stakeCents > MAX_STAKE_CENTS) {
+        throw new HttpsError('invalid-argument', `stakeCents must be a whole number of cents from 0 to ${MAX_STAKE_CENTS}`);
+      }
+      if (input.stakeCents !== before.stakeCents && round.status !== ROUND_STATUS.SCHEDULED) {
+        throw new HttpsError('failed-precondition', 'The match stake is locked once the round has started.');
+      }
+      stakeCents = input.stakeCents;
+    }
     if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new HttpsError('invalid-argument', 'enabled must be true or false');
     const enabled = input.enabled === undefined ? before.enabled : input.enabled;
-    const next: MatchSettings = { enabled, scoring, pointsMode, values, allowance };
+    const next: MatchSettings = { enabled, scoring, pointsMode, values, allowance, stakeCents };
     if (sameValue(before, next)) return before;
 
     tx.update(roundRef, { match: next, updatedAt: FieldValue.serverTimestamp() });

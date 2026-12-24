@@ -31,7 +31,11 @@ export interface MatchSettings {
   values: { front: number; back: number; total: number };
   // Share of the difference between handicaps a player receives (1 = all of it, "off the low").
   allowance: number;
+  // An optional stake, in cents, from each player for every point of every settled part (matchMoneyRules.ts); 0 means no money.
+  stakeCents: number;
 }
+
+export const MAX_STAKE_CENTS = 100000;
 
 export const MATCH_OFF: MatchSettings = {
   enabled: false,
@@ -39,6 +43,7 @@ export const MATCH_OFF: MatchSettings = {
   pointsMode: 'one',
   values: { front: 1, back: 1, total: 1 },
   allowance: 1,
+  stakeCents: 0,
 };
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -54,6 +59,7 @@ export function matchSettingsOf(round: { match?: unknown } | undefined | null): 
     pointsMode: raw.pointsMode === 'three' ? 'three' : 'one',
     values: { front: value(raw.values?.front), back: value(raw.values?.back), total: value(raw.values?.total) },
     allowance: isNum(raw.allowance) && raw.allowance > 0 && raw.allowance <= 1 ? raw.allowance : 1,
+    stakeCents: isNum(raw.stakeCents) && Number.isInteger(raw.stakeCents) && raw.stakeCents > 0 && raw.stakeCents <= MAX_STAKE_CENTS ? raw.stakeCents : 0,
   };
 }
 
