@@ -19,6 +19,7 @@ import {
 } from './recapRules';
 import { Course, parForTable, playRange, RatingTable } from './roundRules';
 import { refreshSkinsRecap } from './skinsRecap';
+import { refreshStablefordRecapSafely } from './stablefordRecap';
 import { cardScores, STROKE_PLAY } from './standings';
 import { callable, UsageTracker } from './usage';
 
@@ -142,7 +143,8 @@ export async function refreshRoundRecap(
   const existing = await recapRef.listDocuments();
   usage.read();
   // The skins documents (skinsRecap.ts) live beside these and are written by their own build, so they are left alone.
-  const stale = existing.filter((ref) => !writes.has(ref.id) && !ref.id.startsWith('skins'));
+  // Likewise the Stableford ones (stablefordRecap.ts).
+  const stale = existing.filter((ref) => !writes.has(ref.id) && !ref.id.startsWith('skins') && !ref.id.startsWith('stableford'));
 
   const operations: { ref: DocumentReference; data?: Record<string, unknown> }[] = [
     ...[...writes].map(([id, data]) => ({ ref: recapRef.doc(id), data })),
@@ -166,6 +168,7 @@ export async function refreshRoundRecap(
 export async function refreshRoundRecapSafely(db: Firestore, tournamentId: string, roundId: string, usage: UsageTracker): Promise<void> {
   try {
     await refreshRoundRecap(db, tournamentId, roundId, usage);
+    await refreshStablefordRecapSafely(db, tournamentId, roundId, usage);
   } catch (error) {
     logger.error('recap_failed', { event: 'recap_failed', tournamentId, roundId, error: String(error) });
   }
@@ -205,6 +208,7 @@ export async function rebuildRecap(db: Firestore, uid: string, input: RebuildRec
   const result = await refreshRoundRecap(db, tournamentId, roundId, usage, { force: true });
   // A round that ended with skins gets its skins recap rebuilt too (it does nothing when the round had none).
   await refreshSkinsRecap(db, tournamentId, roundId, usage, { force: true });
+  await refreshStablefordRecapSafely(db, tournamentId, roundId, usage, { force: true });
   if (!result.written) {
     throw new HttpsError('failed-precondition', 'This round has no leaderboard to build a recap from yet (it needs a course and at least one score).');
   }

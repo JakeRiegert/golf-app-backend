@@ -125,3 +125,33 @@ describe('net double bogey maximum (the default)', () => {
     expect(await pickup(c, 'p1', 18)).toMatchObject({ strokes: 6 });
   }, 120000);
 });
+
+describe('stableford recap', () => {
+  it('is built when the round ends, public for the field, private for the holes, and none without Stableford', async () => {
+    const c = await setup([{ formatId: 'strokePlay' }, { formatId: 'stableford' }]);
+    await startRound(db, 'org', base(c), u());
+    for (let h = 1; h <= 3; h++) {
+      await score(c, 'p1', h, 4); // par: 3 points each
+      await score(c, 'p2', h, 3); // birdie: 5 points each
+    }
+    await markIncomplete(db, 'org', { ...base(c), allMissing: true }, u());
+    await endRound(db, 'org', base(c), u());
+    const recap = tRef(c).collection('rounds').doc(c.rid).collection('recap');
+    const field = (await recap.doc('stableford').get()).data()!;
+    expect(field).toMatchObject({ game: 'stableford', holesInPlay: 18 });
+    const row = (id: string) => (field.standings as { playerId: string }[]).find((r) => r.playerId === id);
+    expect(row('p1')).toMatchObject({ points: 9, handicap: 8, total: 17, thru: 3, birdies: 0, pars: 3 });
+    expect(row('p2')).toMatchObject({ points: 15, handicap: 22, total: 37, birdies: 3 });
+    expect(row('p2')).toBeDefined();
+    const holesDoc = (await recap.doc('stablefordHoles').get()).data()!;
+    expect(holesDoc.players.p2['1']).toBe(5);
+    expect(holesDoc.players.p1['3']).toBe(3);
+
+    const plain = await setup();
+    await startRound(db, 'org', base(plain), u());
+    await score(plain, 'p1', 1, 4);
+    await markIncomplete(db, 'org', { ...base(plain), allMissing: true }, u());
+    await endRound(db, 'org', base(plain), u());
+    expect((await tRef(plain).collection('rounds').doc(plain.rid).collection('recap').doc('stableford').get()).exists).toBe(false);
+  }, 180000);
+});

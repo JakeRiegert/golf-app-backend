@@ -107,6 +107,14 @@ export function holePoints(diff: number, points: StablefordPoints): number {
   return points.albatross;
 }
 
+// Points for one scored hole of a player. `highRule` is whether the high-handicap rule applies to the player.
+export function stablefordHolePoints(config: StablefordConfig, highRule: boolean, h: PlayerLine['holes'][number]): number {
+  if (h.kind === 'pickup') return config.points.worse;
+  const diff = (config.scoring === 'net' ? h.net : h.strokes) - h.par;
+  if (diff === 2 && highRule && config.highHandicap !== null) return config.highHandicap.doubleBogeyPoints;
+  return holePoints(diff, config.points);
+}
+
 // What the player's handicap adds: the index rounded half up, 0 when there is none or the round does not add it.
 export function addedHandicap(config: StablefordConfig, handicap: number | null): number {
   if (!config.addHandicap || handicap === null) return 0;
@@ -133,6 +141,8 @@ export interface StablefordRow {
   tied: boolean;
   // A format that adds the handicap or scores net cannot rank a player who has none.
   needsHandicap: boolean;
+  // The high-handicap rule applies to this player (the recap needs it to score the holes the same way).
+  highRule: boolean;
 }
 
 export interface StablefordOptions {
@@ -151,12 +161,7 @@ export function stablefordStandings(players: StablefordPlayer[], options: Stable
   const needsHandicap = (p: StablefordPlayer) => (config.addHandicap || config.scoring === 'net') && (p.handicap === null || (config.scoring === 'net' && !p.hasNet));
   const highRule = (p: StablefordPlayer) => config.highHandicap !== null && p.handicap !== null && Math.floor(p.handicap + 0.5) >= config.highHandicap.min;
 
-  function pointsOn(p: StablefordPlayer, h: PlayerLine['holes'][number]): number {
-    if (h.kind === 'pickup') return config.points.worse;
-    const diff = (config.scoring === 'net' ? h.net : h.strokes) - h.par;
-    if (diff === 2 && highRule(p)) return config.highHandicap!.doubleBogeyPoints;
-    return holePoints(diff, config.points);
-  }
+  const pointsOn = (p: StablefordPlayer, h: PlayerLine['holes'][number]): number => stablefordHolePoints(config, highRule(p), h);
   const holePointsOf = (p: StablefordPlayer) => p.holes.map((h) => pointsOn(p, h));
   const added = (p: StablefordPlayer) => addedHandicap(config, p.handicap);
   const totalOf = (p: StablefordPlayer) => sum(holePointsOf(p)) + added(p);
@@ -205,6 +210,7 @@ export function stablefordStandings(players: StablefordPlayer[], options: Stable
       rank: r?.rank ?? null,
       tied: r?.tied ?? false,
       needsHandicap: missing,
+      highRule: highRule(p),
     };
   });
 }
