@@ -14,8 +14,10 @@ describe('what a round does for the teams', () => {
     expect(teamSettingsOf({ match: { enabled: true }, teamPoints: { source: 'none' } }).source).toBe('none');
   });
   it('fills in the aggregate settings', () => {
-    expect(teamSettingsOf({ teamPoints: { source: 'aggregate', aggregate: { count: 2, scoring: 'gross', places: [3, 1] } } }).aggregate).toEqual({ count: 2, scoring: 'gross', places: [3, 1] });
-    expect(teamSettingsOf({ teamPoints: { source: 'aggregate', aggregate: { count: 0, places: [1, 2] } } }).aggregate).toEqual({ count: 4, scoring: 'net', places: [1] });
+    expect(teamSettingsOf({ teamPoints: { source: 'aggregate', aggregate: { count: 2, scoring: 'gross', places: [3, 1] } } }).aggregate).toEqual({ count: 2, scoring: 'gross', format: 'strokePlay', places: [3, 1] });
+    expect(teamSettingsOf({ teamPoints: { source: 'aggregate', aggregate: { count: 0, places: [1, 2] } } }).aggregate).toEqual({ count: 4, scoring: 'net', format: 'strokePlay', places: [1] });
+    expect(teamSettingsOf({ teamPoints: { source: 'aggregate', aggregate: { format: 'stableford' } } }).aggregate.format).toBe('stableford');
+    expect(teamSettingsOf({ teamPoints: { source: 'aggregate', aggregate: { format: 'wolf' } } }).aggregate.format).toBe('strokePlay');
   });
 });
 
@@ -141,5 +143,27 @@ describe('the tournament', () => {
   it('lists a team with no points yet, and orders by points', () => {
     expect(tournamentTeams(['A', 'B'], []).map((x) => x.teamId)).toEqual(['A', 'B']);
     expect(tournamentTeams(['A', 'B'], [{ roundId: 'r', status: 'live', totals: { B: t(1, 1, 0) } }]).map((x) => x.teamId)).toEqual(['B', 'A']);
+  });
+});
+
+describe('an aggregate round where the highest total wins (Stableford)', () => {
+  const row = (playerId: string, teamId: string | null, toPar: number | null, extra: Partial<AggregateRow> = {}): AggregateRow => ({ playerId, teamId, toPar, thru: 18, withdrawn: false, incomplete: false, ...extra });
+
+  it('adds the best N, the highest total leads, ties share the places', () => {
+    const r = aggregateRound([row('a1', 'A', 30), row('a2', 'A', 20), row('a3', 'A', 5), row('b1', 'B', 25), row('b2', 'B', 24), row('b3', 'B', 40)], ['A', 'B'], 2, true);
+    expect(r.teams.map((t) => [t.teamId, t.total, t.counted.map((c) => c.toPar)])).toEqual([['A', 50, [30, 20]], ['B', 65, [40, 25]]]);
+    expect(r.leaders).toEqual(['B']);
+    expect(r.higherIsBetter).toBe(true);
+    expect(aggregatePoints(r, [3, 1])).toEqual({ A: 1, B: 3 });
+    const tie = aggregateRound([row('a1', 'A', 30), row('b1', 'B', 30)], ['A', 'B'], 1, true);
+    expect(aggregatePoints(tie, [3, 1])).toEqual({ A: 2, B: 2 });
+  });
+
+  it('a missing place counts as the lowest total in the field, and a player with no total is not counted', () => {
+    const r = aggregateRound([row('a1', 'A', 30), row('b1', 'B', 20), row('b2', 'B', 10), row('b3', 'B', null)], ['A', 'B'], 2, true);
+    // Aces have one player: the second place counts as the field's worst (10), so 40; Birdies 30.
+    expect(r.fill).toBe(10);
+    expect(r.teams.map((t) => [t.teamId, t.total, t.missing])).toEqual([['A', 40, 1], ['B', 30, 0]]);
+    expect(r.leaders).toEqual(['A']);
   });
 });

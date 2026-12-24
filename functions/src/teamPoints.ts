@@ -138,18 +138,21 @@ async function buildRound(
 ): Promise<boolean> {
   const started = round.status !== ROUND_STATUS.SCHEDULED;
   const ended = round.status === ROUND_STATUS.FINALIZED;
-  const [{ teams, basisMs: teamsMs }, roster, groups, matchDoc, strokeDoc] = await Promise.all([
+  const wantsStableford = settings.source === 'aggregate' && settings.aggregate.format === 'stableford';
+  const [{ teams, basisMs: teamsMs }, roster, groups, matchDoc, strokeDoc, stablefordDoc] = await Promise.all([
     readTeams(tournamentRef, usage),
     tournamentRef.collection('players').get(),
     roundRef.collection('groups').get(),
     roundRef.collection('standings').doc(MATCH_STANDINGS).get(),
     roundRef.collection('standings').doc('strokePlay').get(),
+    wantsStableford ? roundRef.collection('standings').doc('stableford').get() : Promise.resolve(null),
   ]);
-  usage.read(roster.size + groups.size + 2);
+  usage.read(roster.size + groups.size + (wantsStableford ? 3 : 2));
   let basisMs = Math.max(roundMs, teamsMs);
   for (const d of [...roster.docs, ...groups.docs]) basisMs = Math.max(basisMs, d.updateTime.toMillis());
   if (matchDoc.exists) basisMs = Math.max(basisMs, matchDoc.updateTime?.toMillis() ?? 0);
   if (strokeDoc.exists) basisMs = Math.max(basisMs, strokeDoc.updateTime?.toMillis() ?? 0);
+  if (stablefordDoc?.exists) basisMs = Math.max(basisMs, stablefordDoc.updateTime?.toMillis() ?? 0);
 
   const frozen = (started ? (round.teamsAtStart ?? {}) : {}) as Record<string, string>;
   const rosterTeam = new Map(roster.docs.map((d) => [d.id, (d.data().teamId as string | null) ?? null]));
@@ -198,20 +201,29 @@ async function buildRound(
     doc.playersInMatches = inMatches;
   } else {
     const agg = settings.aggregate;
-    const rows: AggregateRow[] = ((strokeDoc.data()?.rows ?? []) as DocumentData[]).map((r) => ({
+    const stableford = agg.format === 'stableford';
+    const source = stableford ? stablefordDoc?.data() : strokeDoc.data();
+    const rows: AggregateRow[] = ((source?.rows ?? []) as DocumentData[]).map((r) => ({
       playerId: r.playerId as string,
       teamId: teamOf(r.playerId as string),
-      toPar: num(r[agg.scoring]?.toPar),
+      // Stroke play: the score to par. Stableford: the round's total (points plus handicap, as that round's setting says).
+      toPar: stableford ? num(r.total) : num(r[agg.scoring]?.toPar),
       thru: num(r.thru) ?? 0,
       withdrawn: r.withdrawn === true,
       incomplete: r.incomplete === true,
     }));
-    const result = aggregateRound(rows, teamIds, agg.count);
+    const result = aggregateRound(rows, teamIds, agg.count, stableford);
     const split = aggregatePoints(result, agg.places);
     for (const id of teamIds) {
       totals[id] = { points: ended ? split[id] : 0, projected: split[id], remaining: ended ? 0 : agg.places[0] };
     }
-    doc.aggregate = { ...agg, ...result, noHandicap: rows.filter((r) => r.teamId !== null && r.toPar === null && !r.withdrawn).map((r) => r.playerId) };
+    doc.aggregate = {
+      ...agg,
+      ...result,
+      // The round was set to count Stableford but does not play it: nothing can be counted.
+      missingFormat: stableford && !stablefordDoc?.exists,
+      noHandicap: rows.filter((r) => r.teamId !== null && r.toPar === null && !r.withdrawn).map((r) => r.playerId),
+    };
   }
 
   return db.runTransaction(async (tx) => {
@@ -349,6 +361,8 @@ export interface SetRoundTeamPointsInput {
   source?: string;
   count?: number;
   scoring?: string;
+  // 'strokePlay' (default) or 'stableford': whose scores the teams' best scores are taken from.
+  format?: string;
   // Points for 1st, 2nd, 3rd place and so on, highest first.
   places?: number[];
 }
@@ -358,7 +372,7 @@ export async function setRoundTeamPoints(db: Firestore, uid: string, input: SetR
   const tournamentId = requireTournamentId(input.tournamentId);
   const roundId = requireId('roundId', input.roundId);
   for (const key of Object.keys(input)) {
-    if (!['tournamentId', 'roundId', 'source', 'count', 'scoring', 'places'].includes(key)) throw new HttpsError('invalid-argument', `${key} is not a team points setting`);
+    if (!['tournamentId', 'roundId', 'source', 'count', 'scoring', 'format', 'places'].includes(key)) throw new HttpsError('invalid-argument', `${key} is not a team points setting`);
   }
   usage.forTournament(tournamentId);
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
@@ -386,6 +400,13 @@ export async function setRoundTeamPoints(db: Firestore, uid: string, input: SetR
     if (input.scoring !== undefined) {
       if (input.scoring !== 'net' && input.scoring !== 'gross') throw new HttpsError('invalid-argument', "scoring must be 'net' or 'gross'");
       aggregate.scoring = input.scoring;
+    }
+    if (input.format !== undefined) {
+      if (input.format !== 'strokePlay' && input.format !== 'stableford') throw new HttpsError('invalid-argument', "format must be 'strokePlay' or 'stableford'");
+      if (input.format === 'stableford' && !((round.formats ?? []) as { formatId?: string }[]).some((f) => f.formatId === 'stableford')) {
+        throw new HttpsError('failed-precondition', 'Turn Stableford on for this round first (round card, Stableford box), then count it for the teams.');
+      }
+      aggregate.format = input.format;
     }
     if (input.places !== undefined) {
       if (!validPlaces(input.places)) {

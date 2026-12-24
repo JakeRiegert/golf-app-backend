@@ -1,7 +1,8 @@
 // Team points (docs/team-competition-design.md): the pure rules. No database here, so they are unit tested with plain data.
 // Two sources turn a round into points for the teams:
 //   match      every match part the sides settle is worth its value to the team of the side that won it
-//   aggregate  each team's N best scores of the round are added up, the lowest total wins the round's points
+//   aggregate  each team's N best scores of the round are added up and the best total wins the round's points. The scores
+//              are stroke play to par (lowest wins) or Stableford totals (highest wins), chosen per round.
 // A round uses one source. The tournament's team score is the sum over its rounds.
 
 export type TeamSource = 'none' | 'match' | 'aggregate';
@@ -10,6 +11,9 @@ export interface AggregateSettings {
   // How many of a team's player scores count (the team's N best).
   count: number;
   scoring: 'net' | 'gross';
+  // Whose scores are added up: stroke play (to par, lowest total wins) or the round's Stableford (points plus handicap as that
+  // round's setting says, highest total wins). `scoring` only applies to stroke play: Stableford says gross or net itself.
+  format: 'strokePlay' | 'stableford';
   // Points for 1st place, 2nd place and so on (lowest team total first). Teams below the end of the list get nothing. Teams
   // that tie share the points of the places they span, so two teams tied for the lead split 1st and 2nd.
   places: number[];
@@ -20,7 +24,7 @@ export interface TeamPointsSettings {
   aggregate: AggregateSettings;
 }
 
-export const AGGREGATE_DEFAULT: AggregateSettings = { count: 4, scoring: 'net', places: [1] };
+export const AGGREGATE_DEFAULT: AggregateSettings = { count: 4, scoring: 'net', format: 'strokePlay', places: [1] };
 export const MAX_PLACES = 8;
 
 export function validPlaces(value: unknown): value is number[] {
@@ -35,6 +39,7 @@ export function teamSettingsOf(round: { teamPoints?: unknown; match?: { enabled?
   const aggregate: AggregateSettings = {
     count: typeof agg.count === 'number' && Number.isInteger(agg.count) && agg.count >= 1 ? agg.count : AGGREGATE_DEFAULT.count,
     scoring: agg.scoring === 'gross' ? 'gross' : 'net',
+    format: agg.format === 'stableford' ? 'stableford' : 'strokePlay',
     places: validPlaces(agg.places) ? [...agg.places] : [...AGGREGATE_DEFAULT.places],
   };
   const source: TeamSource =
@@ -194,7 +199,8 @@ export function sumMatchLines(lines: TeamMatchLine[], teamIds: string[]): Record
 export interface AggregateRow {
   playerId: string;
   teamId: string | null;
-  // The player's score to par over the holes played, for the scoring chosen; null when there is none (no handicap for net).
+  // The player's score over the holes played, for the scoring chosen: to par for stroke play, the Stableford total for
+  // Stableford; null when there is none (no handicap for net, or none the format needs).
   toPar: number | null;
   thru: number;
   withdrawn: boolean;
@@ -214,17 +220,22 @@ export interface AggregateResult {
   teams: AggregateTeamLine[];
   // The score a missing place counts as: the worst to-par in the round's field.
   fill: number;
-  // The team(s) with the lowest total once anyone has scored; empty before that.
+  // The team(s) with the best total once everyone competing has scored; empty before that.
   leaders: string[];
+  // True for Stableford: the highest total is best (stroke play: the lowest).
+  higherIsBetter: boolean;
 }
 
-export function aggregateRound(rows: AggregateRow[], teamIds: string[], count: number): AggregateResult {
+export function aggregateRound(rows: AggregateRow[], teamIds: string[], count: number, higherIsBetter = false): AggregateResult {
+  // Everything is compared as `s * value`, so the lowest is always the best.
+  const s = higherIsBetter ? -1 : 1;
   const eligible = rows.filter((r) => r.teamId !== null && !r.withdrawn && !r.incomplete && r.toPar !== null && r.thru > 0);
-  const fill = eligible.reduce((worst, r) => Math.max(worst, r.toPar as number), Number.NEGATIVE_INFINITY);
+  const worst = eligible.reduce((w, r) => Math.max(w, s * (r.toPar as number)), Number.NEGATIVE_INFINITY);
+  const fill = Number.isFinite(worst) ? s * worst + 0 : Number.NEGATIVE_INFINITY;
   const teams: AggregateTeamLine[] = teamIds.map((teamId) => {
     const mine = eligible
       .filter((r) => r.teamId === teamId)
-      .sort((x, y) => (x.toPar as number) - (y.toPar as number) || x.playerId.localeCompare(y.playerId))
+      .sort((x, y) => s * ((x.toPar as number) - (y.toPar as number)) || x.playerId.localeCompare(y.playerId))
       .slice(0, count)
       .map((r) => ({ playerId: r.playerId, toPar: r.toPar as number }));
     const missing = count - mine.length;
@@ -237,8 +248,13 @@ export function aggregateRound(rows: AggregateRow[], teamIds: string[], count: n
   const fielded = new Set(rows.filter((r) => r.teamId !== null && !r.withdrawn).map((r) => r.teamId));
   const competing = teams.filter((t) => fielded.has(t.teamId));
   const comparable = competing.length > 0 && competing.every((t) => t.total !== null);
-  const best = comparable ? Math.min(...scored.map((t) => t.total as number)) : null;
-  return { teams, fill: Number.isFinite(fill) ? fill : 0, leaders: best === null ? [] : scored.filter((t) => t.total === best).map((t) => t.teamId) };
+  const best = comparable ? Math.min(...scored.map((t) => s * (t.total as number))) : null;
+  return {
+    teams,
+    fill: Number.isFinite(fill) ? fill : 0,
+    leaders: best === null ? [] : scored.filter((t) => s * (t.total as number) === best).map((t) => t.teamId),
+    higherIsBetter,
+  };
 }
 
 // The round's points from an aggregate, by place. Only meaningful once the round has ended; before that it is what the
@@ -246,7 +262,8 @@ export function aggregateRound(rows: AggregateRow[], teamIds: string[], count: n
 export function aggregatePoints(result: AggregateResult, places: number[]): Record<string, number> {
   const out: Record<string, number> = Object.fromEntries(result.teams.map((t) => [t.teamId, 0]));
   if (result.leaders.length === 0) return out;
-  const ranked = result.teams.filter((t) => t.total !== null).sort((a, b) => (a.total as number) - (b.total as number) || a.teamId.localeCompare(b.teamId));
+  const s = result.higherIsBetter ? -1 : 1;
+  const ranked = result.teams.filter((t) => t.total !== null).sort((a, b) => s * ((a.total as number) - (b.total as number)) || a.teamId.localeCompare(b.teamId));
   let i = 0;
   while (i < ranked.length) {
     let j = i;

@@ -30,6 +30,7 @@ import {
 import { RoundSkins, SKINS_OFF, skinsSettingsOf } from './skins';
 import { refreshStablefordOverall } from './stablefordOverall';
 import { recomputeStandings } from './standings';
+import { teamSettingsOf } from './teamRules';
 import { refreshSkinsBoardSafely } from './skinsBoard';
 import { planForNewRound } from './skinsPlan';
 import { cleanDate } from './tournaments';
@@ -377,6 +378,13 @@ export async function updateRound(
     };
     const changed = (Object.keys(next) as (keyof typeof next)[]).filter((key) => !sameValue(next[key], before[key]));
     if (changed.length === 0) return toView(roundId, current);
+    // The teams count this round's Stableford: it cannot be taken away until the teams count something else.
+    if (changed.includes('formats') && !formats.some((f) => f.formatId === 'stableford')) {
+      const teams = teamSettingsOf(current);
+      if (teams.source === 'aggregate' && teams.aggregate.format === 'stableford') {
+        throw new HttpsError('failed-precondition', 'The team points for this round count its Stableford. Change the team points first, then turn Stableford off.');
+      }
+    }
 
     // Reads that decide whether the change is allowed, all before any write.
     if (changed.some((key) => (FROZEN_AFTER_FIRST_SCORE as readonly string[]).includes(key))) {
