@@ -92,6 +92,11 @@ describe('an aggregate round', () => {
     const r = aggregateRound([row('a1', 'A', 1), row('a2', 'A', -9, { withdrawn: true }), row('a3', 'A', -9, { incomplete: true }), row('x', null, -9), row('b1', 'B', null), row('b2', 'B', 2)], ['A', 'B'], 1);
     expect(r.teams.map((t) => t.total)).toEqual([1, 2]);
   });
+  it('leaves a team with nobody on it out of the comparison', () => {
+    const r = aggregateRound([row('a1', 'A', 1), row('b1', 'B', 0)], ['A', 'B', 'C'], 1);
+    expect(r.leaders).toEqual(['B']);
+    expect(aggregatePoints(r, [3, 2, 1])).toEqual({ A: 2, B: 3, C: 0 });
+  });
   it('awards nothing until every team has a score', () => {
     const r = aggregateRound([row('a1', 'A', -3), row('b1', 'B', 0, { thru: 0 })], ['A', 'B'], 1);
     expect(r.teams[1].total).toBeNull();

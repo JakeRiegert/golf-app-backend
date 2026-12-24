@@ -191,8 +191,11 @@ export function aggregateRound(rows: AggregateRow[], teamIds: string[], count: n
     return { teamId, total: mine.reduce((s, c) => s + c.toPar, 0) + missing * fill, counted: mine, missing };
   });
   const scored = teams.filter((t) => t.total !== null);
-  // Every team needs a total to be compared: a team with nobody scoring yet is not ahead of one that has.
-  const comparable = scored.length === teams.length && teams.length > 0;
+  // Every team that has players needs a total to be compared: a team with nobody scoring yet is not ahead of one that
+  // has. A team with nobody on it at all is not in the competition this round.
+  const fielded = new Set(rows.filter((r) => r.teamId !== null && !r.withdrawn).map((r) => r.teamId));
+  const competing = teams.filter((t) => fielded.has(t.teamId));
+  const comparable = competing.length > 0 && competing.every((t) => t.total !== null);
   const best = comparable ? Math.min(...scored.map((t) => t.total as number)) : null;
   return { teams, fill: Number.isFinite(fill) ? fill : 0, leaders: best === null ? [] : scored.filter((t) => t.total === best).map((t) => t.teamId) };
 }
@@ -202,7 +205,7 @@ export function aggregateRound(rows: AggregateRow[], teamIds: string[], count: n
 export function aggregatePoints(result: AggregateResult, places: number[]): Record<string, number> {
   const out: Record<string, number> = Object.fromEntries(result.teams.map((t) => [t.teamId, 0]));
   if (result.leaders.length === 0) return out;
-  const ranked = [...result.teams].sort((a, b) => (a.total as number) - (b.total as number) || a.teamId.localeCompare(b.teamId));
+  const ranked = result.teams.filter((t) => t.total !== null).sort((a, b) => (a.total as number) - (b.total as number) || a.teamId.localeCompare(b.teamId));
   let i = 0;
   while (i < ranked.length) {
     let j = i;
