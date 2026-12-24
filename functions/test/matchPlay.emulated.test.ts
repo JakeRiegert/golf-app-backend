@@ -166,6 +166,39 @@ describe('the results while the round is played', () => {
   });
 });
 
+describe('changing the pairings while the round is played', () => {
+  const pair = (a: string, b: string, id?: string) => ({ ...(id ? { id } : {}), sides: [{ playerIds: [a] }, { playerIds: [b] }] });
+  const regroup = async (c: Ctx, matches: unknown[]) => {
+    const other = (await roundRef(c).collection('groups').where('order', '==', 2).get()).docs[0];
+    return setGroups(db, 'org', { ...base(c), groups: [{ id: c.gid, playerIds: ['p1', 'p2', 'p3', 'p4'], matches }, { id: other.id, playerIds: ['p5'] }] } as never, u());
+  };
+
+  it('rebuilds the board straight away', async () => {
+    const c = await setup();
+    await start(c);
+    await playHole(c, 'p1', 'p2', 1, 4, 5);
+    await regroup(c, [pair('p1', 'p3', c.m1)]);
+    const board = (await matchDoc(c))!;
+    expect(board.matchCount).toBe(1);
+    expect(board.matches[0].sides).toEqual([{ playerIds: ['p1'] }, { playerIds: ['p3'] }]);
+    await regroup(c, []);
+    expect((await matchDoc(c))!.matchCount).toBe(0);
+  });
+
+  it('keeps a match id only while the same players face each other, so a concession never moves to someone else', async () => {
+    const c = await setup();
+    await start(c);
+    await concedeHole(db, 'org', { ...base(c), groupId: c.gid, matchId: c.m1, hole: 1, side: 0 }, u());
+    const kept = await regroup(c, [pair('p1', 'p2', c.m1), pair('p3', 'p4', c.m2)]);
+    expect(kept.groups[0].matches.map((m) => m.id)).toEqual([c.m1, c.m2]);
+    const changed = await regroup(c, [pair('p3', 'p2', c.m1), pair('p1', 'p4', c.m2)]);
+    const ids = changed.groups[0].matches.map((m) => m.id);
+    expect(ids).not.toContain(c.m1);
+    expect(ids).not.toContain(c.m2);
+    expect((await matchOf(c, ids[0]!)).result.holes[0].conceded).toBeNull();
+  });
+});
+
 describe('conceding a hole', () => {
   it('gives the hole to the other side whatever the scores say, and keeps the scores', async () => {
     const c = await setup();

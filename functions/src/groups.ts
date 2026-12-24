@@ -5,6 +5,8 @@ import { announce, logActivity } from './activity';
 import { assertAdmin, requireId, requireTournamentId } from './authz';
 import { getDb } from './firestore';
 import { MAX_GROUPS_PER_ROUND } from './limits';
+import { refreshMatchSafely } from './match';
+import { matchSettingsOf } from './matchRules';
 import { cleanGroups, GroupInput, MatchSpec, playRange, sameValue } from './roundRules';
 import { ROUND_STATUS } from './rounds';
 import { callable, UsageTracker } from './usage';
@@ -30,6 +32,11 @@ export interface GroupView {
   matches: MatchSpec[];
 }
 
+// The same pairing: each side holds the same players. Which side is which matters, because a concession names a side.
+function samePairing(a: MatchSpec, b: MatchSpec): boolean {
+  return a.sides.every((side, i) => sameValue([...side.playerIds].sort(), [...b.sides[i].playerIds].sort()));
+}
+
 // Admin: set the round's groups. The list replaces what is there: a group given with its existing id keeps
 // that id (and any history), a group without an id is new, and a group left out is removed. Players must be
 // on the roster, not withdrawn, and in at most one group; groups hold up to the round's maxGroupSize, may
@@ -53,7 +60,9 @@ export async function setGroups(
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
   const groupsRef = roundRef.collection('groups');
 
-  return db.runTransaction(async (tx) => {
+  let boardStale = false;
+  const result = await db.runTransaction(async (tx) => {
+    boardStale = false;
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
     const roundSnap = await tx.get(roundRef);
     usage.read();
@@ -130,10 +139,18 @@ export async function setGroups(
       const order = index + 1;
       const ref = group.id ? groupsRef.doc(group.id) : groupsRef.doc();
       const previous = group.id ? existingById.get(group.id) : undefined;
-      // A match keeps its id when it is sent back; a new one gets one here (a concession points at it).
+      // A match keeps its id while the same players face each other; any other match gets a new one here. A concession
+      // points at the id, so it must never follow different players.
       // Matches left out of the input stay as they are, as long as their players are still in the group.
       const keptMatches = ((previous?.matches ?? []) as MatchSpec[]).filter((m) => m.sides.every((side) => side.playerIds.every((id) => group.playerIds.includes(id))));
-      const matches: MatchSpec[] = group.matches === null ? keptMatches : group.matches.map((m) => ({ id: m.id ?? groupsRef.doc().id, sides: m.sides }));
+      const earlier = (previous?.matches ?? []) as MatchSpec[];
+      const matches: MatchSpec[] =
+        group.matches === null
+          ? keptMatches
+          : group.matches.map((m) => {
+              const known = earlier.find((e) => e.id === m.id);
+              return { id: known && samePairing(known, m) ? known.id : groupsRef.doc().id, sides: m.sides };
+            });
       if (group.id) kept.add(group.id);
       const teeTimeMs = group.teeTime ? group.teeTime.getTime() : null;
       const now = {
@@ -197,6 +214,13 @@ export async function setGroups(
     }
     for (const doc of removed) tx.delete(doc.ref);
     usage.wrote(writes.length + removed.length);
+    // The match board of a round under way is rebuilt below. Touching the round moves its time forward even when the only
+    // change is a removed group, which would otherwise leave nothing newer than the board.
+    boardStale = round.status === ROUND_STATUS.LIVE && matchSettingsOf(round).enabled;
+    if (boardStale) {
+      tx.update(roundRef, { updatedAt: FieldValue.serverTimestamp() });
+      usage.wrote();
+    }
 
     const started = Boolean(tournament.startedAt);
     logActivity(tx, tournamentRef, usage, {
@@ -222,6 +246,8 @@ export async function setGroups(
     }
     return { groups: views };
   });
+  if (boardStale) await refreshMatchSafely(db, tournamentId, roundId, usage);
+  return result;
 }
 
 // When a player is removed from the roster, take them out of the groups of every round that has not started,
