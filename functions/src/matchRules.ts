@@ -35,7 +35,7 @@ export interface MatchSettings {
   stakeCents: number;
 }
 
-export const MAX_STAKE_CENTS = 100000;
+export const MAX_STAKE_CENTS = 10000000;
 
 export const MATCH_OFF: MatchSettings = {
   enabled: false,
