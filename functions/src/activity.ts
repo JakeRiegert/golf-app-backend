@@ -66,6 +66,8 @@ export const ACTIVITY_TYPES = [
   'round_team_points_changed',
   'team_pot_changed',
   'team_pot_tiebreak_set',
+  'cup_dormant',
+  'cup_decided',
 ] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
@@ -120,6 +122,8 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   round_team_points_changed: 'changes',
   team_pot_changed: 'changes',
   team_pot_tiebreak_set: 'essentials',
+  cup_dormant: 'essentials',
+  cup_decided: 'essentials',
   skins_answer_voided: 'changes',
   skins_payment_received: 'changes',
   skins_payment_undone: 'changes',
@@ -165,6 +169,8 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   match_decision_set: 'The organizer decided how an unfinished part of a match counts: the point to the leader, split, or dropped.',
   team_competition_changed: 'The organizer turned the team competition on or off for the tournament.',
   team_pot_changed: 'The organizer changed how the team pot pays (the split by place, or what a tie for first does).',
+  cup_dormant: 'The team in front can no longer lose the cup, though a rival can still tie it.',
+  cup_decided: 'The cup was won (or finished level).',
   team_pot_tiebreak_set: 'The organizer named the winner of the tiebreaker for first place in the team pot.',
   round_team_points_changed: "Where a round's team points come from was changed (its matches, or the best scores of each team, or nothing).",
   skins_answer_voided: 'A score typed earlier arrived late, so a skins answer given after it no longer counts.',

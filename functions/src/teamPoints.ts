@@ -11,6 +11,10 @@ import { sameValue } from './roundRules';
 import { ROUND_STATUS } from './rounds';
 import {
   AGGREGATE_DEFAULT,
+  CupAnnounced,
+  cupAnnouncements,
+  cupState,
+  SettledPart,
   MAX_PLACES,
   validPlaces,
   aggregatePoints,
@@ -173,15 +177,15 @@ async function buildRound(
 
   if (settings.source === 'match') {
     const match = matchSettingsOf(round);
-    const fromDoc = new Map<string, { segments: MatchIn['segments'] }>();
-    for (const m of ((matchDoc.data()?.matches ?? []) as { matchId: string; result?: { segments?: MatchIn['segments'] } }[])) {
-      fromDoc.set(m.matchId, { segments: m.result?.segments ?? null });
+    const fromDoc = new Map<string, { segments: MatchIn['segments']; holeResults: MatchIn['holeResults'] }>();
+    for (const m of ((matchDoc.data()?.matches ?? []) as { matchId: string; result?: { segments?: MatchIn['segments']; holes?: MatchIn['holeResults'] } }[])) {
+      fromDoc.set(m.matchId, { segments: m.result?.segments ?? null, holeResults: m.result?.holes });
     }
     const inputs: MatchIn[] = [];
     for (const g of groups.docs) {
       for (const m of (g.data().matches ?? []) as { id?: string; sides: MatchIn['sides'] }[]) {
         if (typeof m.id !== 'string') continue;
-        inputs.push({ groupId: g.id, matchId: m.id, sides: m.sides, segments: fromDoc.get(m.id)?.segments ?? null });
+        inputs.push({ groupId: g.id, matchId: m.id, sides: m.sides, segments: fromDoc.get(m.id)?.segments ?? null, holeResults: fromDoc.get(m.id)?.holeResults });
       }
     }
     const lines = matchTeamLines(inputs, teamOf, partValues(round.holesPlanned, match.pointsMode, match.values));
@@ -241,6 +245,9 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
   usage.read(rounds.size);
   const roundInfo: { roundId: string; number: number | null; name: string | null; status: string; source: string }[] = [];
   const totals: RoundTeamTotals[] = [];
+  // Every part settled so far, to see which ones a refresh has just settled; and whether a round still to play has no figures yet.
+  const settledNow = new Map<string, SettledPart & { roundId: string; number: number | null; matchId: string }>();
+  let unknownRound = false;
   for (const r of rounds.docs) {
     const data = r.data();
     const source = teamSettingsOf(data).source;
@@ -248,22 +255,54 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
     const snap = await r.ref.collection('standings').doc(TEAM_STANDINGS).get();
     usage.read();
     roundInfo.push({ roundId: r.id, number: num(data.number), name: (data.name as string | null) ?? null, status: data.status as string, source });
-    if (snap.exists) totals.push({ roundId: r.id, status: data.status as string, totals: (snap.data()?.totals ?? {}) as Record<string, TeamPointsTotals> });
+    if (snap.exists) {
+      totals.push({ roundId: r.id, status: data.status as string, totals: (snap.data()?.totals ?? {}) as Record<string, TeamPointsTotals> });
+      for (const line of (snap.data()?.matches ?? []) as { matchId: string; settled?: SettledPart[] }[]) {
+        for (const part of line.settled ?? []) settledNow.set(`${r.id}/${line.matchId}/${part.key}`, { ...part, roundId: r.id, number: num(data.number), matchId: line.matchId });
+      }
+    } else if (data.status !== ROUND_STATUS.FINALIZED) {
+      unknownRound = true;
+    }
   }
   roundInfo.sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
   const lines = tournamentTeams(teams.map((t) => t.id), totals);
   const byId = new Map(teams.map((t) => [t.id, t]));
   const tied = lines.length > 1 && lines[0].points === lines[1].points;
-  await standingsRef.set({
-    version: TEAM_VERSION,
-    enabled: true,
-    provisional: roundInfo.some((r) => r.status !== ROUND_STATUS.FINALIZED) || roundInfo.length === 0,
-    tied,
-    teams: lines.map((l) => ({ ...l, name: byId.get(l.teamId)?.name ?? l.teamId, color: byId.get(l.teamId)?.color ?? null })),
-    rounds: roundInfo,
-    updatedAt: FieldValue.serverTimestamp(),
+  const nameOf = (id: string | null) => (id === null ? null : byId.get(id)?.name ?? id);
+  // With a round still to play whose figures are not there yet, nobody can be sure of anything: the cup stays open.
+  const cup = unknownRound || roundInfo.length === 0 ? { state: 'open' as const, leaderTeamId: null } : cupState(lines);
+  await db.runTransaction(async (tx) => {
+    const prev = (await tx.get(standingsRef)).data();
+    usage.read();
+    const prevCup = prev?.cup as { announced?: CupAnnounced; settledKeys?: string[] } | undefined;
+    // A tournament from before the cup announcements: start from where it stands, silently.
+    const legacy = prev !== undefined && prev.enabled === true && prevCup === undefined;
+    const before: CupAnnounced = prevCup?.announced ?? { dormant: legacy && cup.state !== 'open' ? cup.leaderTeamId : null, decided: legacy && (cup.state === 'won' || cup.state === 'tied') ? (cup.state === 'tied' ? 'tie' : cup.leaderTeamId) : null };
+    const known = new Set(prevCup?.settledKeys ?? []);
+    const fresh = [...settledNow.entries()].filter(([key]) => !known.has(key)).map(([, part]) => part);
+    const { announce: toAnnounce, announced } = cupAnnouncements(cup, before);
+    const standings = lines.map((l) => ({ teamId: l.teamId, name: nameOf(l.teamId), points: l.points }));
+    let banner: unknown = prev?.cup && (cup.state === 'dormant' || cup.state === 'won' || cup.state === 'tied') ? (prev.cup as { banner?: unknown }).banner ?? null : null;
+    for (const a of toAnnounce) {
+      const sealed = fresh
+        .filter((p) => a.leaderTeamId !== null && p.winnerTeamId === a.leaderTeamId)
+        .map((p) => ({ roundId: p.roundId, number: p.number, matchId: p.matchId, key: p.key, hole: p.hole, margin: p.margin, playerId: p.playerId, winnerIds: p.winnerIds, loserIds: p.loserIds, winnerTeamName: nameOf(p.winnerTeamId) }));
+      const data = { leaderTeamId: a.leaderTeamId, leaderName: nameOf(a.leaderTeamId), tiedNames: a.leaderTeamId === null ? lines.filter((l) => l.points === lines[0].points).map((l) => nameOf(l.teamId)) : [], standings, sealed };
+      logActivity(tx, tournamentRef, usage, { type: a.kind === 'dormant' ? 'cup_dormant' : 'cup_decided', actorId: 'system', level: 'all', data });
+      banner = { kind: a.kind, ...data };
+    }
+    tx.set(standingsRef, {
+      version: TEAM_VERSION,
+      enabled: true,
+      provisional: roundInfo.some((r) => r.status !== ROUND_STATUS.FINALIZED) || roundInfo.length === 0,
+      tied,
+      teams: lines.map((l) => ({ ...l, name: byId.get(l.teamId)?.name ?? l.teamId, color: byId.get(l.teamId)?.color ?? null })),
+      rounds: roundInfo,
+      cup: { state: cup.state, leaderTeamId: cup.leaderTeamId, announced, settledKeys: [...settledNow.keys()].sort(), banner: cup.state === 'open' ? null : banner },
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    usage.wrote();
   });
-  usage.wrote();
   await refreshTeamPotSafely(db, tournamentId, usage);
 }
 

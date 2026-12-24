@@ -52,6 +52,17 @@ export interface MatchSegmentIn {
   thru: number;
   // Settled points for [side 0, side 1]; null until the part is settled (played out, or decided by the organizer).
   points: [number, number] | null;
+  // The holes of the part in play order, and how a part that was played out ended ("3&2"); for crediting the hole that sealed it.
+  holes?: number[];
+  margin?: string | null;
+}
+
+// One hole of a match as the match results record it.
+export interface MatchHoleIn {
+  hole: number;
+  winner?: 0 | 1 | null;
+  // Whose ball counted for each side on the hole.
+  counted: [string | null, string | null];
 }
 
 export interface MatchIn {
@@ -60,6 +71,7 @@ export interface MatchIn {
   sides: [{ playerIds: string[] }, { playerIds: string[] }];
   // Null when the match is blocked (no course, mixed tables) or the round has not started.
   segments: MatchSegmentIn[] | null;
+  holeResults?: MatchHoleIn[];
 }
 
 export type MatchProblem = 'noTeam' | 'sameTeam' | 'mixedSide' | null;
@@ -75,6 +87,21 @@ export interface TeamMatchLine {
   projected: [number, number];
   // The value of the parts not settled yet.
   unsettled: number;
+  // The parts settled so far, with who won each and, for a part played out, the hole that sealed it and whose score won it.
+  settled: SettledPart[];
+}
+
+export interface SettledPart {
+  key: string;
+  // The side that won the part; null when it was halved or dropped.
+  winnerSide: 0 | 1 | null;
+  winnerTeamId: string | null;
+  margin: string | null;
+  // The hole that ended a part played out, and the player whose score won that hole; null when it was decided otherwise.
+  hole: number | null;
+  playerId: string | null;
+  winnerIds: string[];
+  loserIds: string[];
 }
 
 // The parts of a match, by value, when the match has no results yet (a round that has not started).
@@ -96,17 +123,31 @@ export function matchTeamLines(matches: MatchIn[], teamOf: (id: string) => strin
     const a = teamOfSide(m.sides[0].playerIds, teamOf);
     const b = teamOfSide(m.sides[1].playerIds, teamOf);
     const problem: MatchProblem = a.problem ?? b.problem ?? (a.team === b.team ? 'sameTeam' : null);
-    const empty = { groupId: m.groupId, matchId: m.matchId, teams: null, problem, points: [0, 0] as [number, number], projected: [0, 0] as [number, number], unsettled: 0 };
+    const empty = { groupId: m.groupId, matchId: m.matchId, teams: null, problem, points: [0, 0] as [number, number], projected: [0, 0] as [number, number], unsettled: 0, settled: [] as SettledPart[] };
     if (problem || a.team === null || b.team === null) return empty;
     const segments = m.segments;
     const points: [number, number] = [0, 0];
     const projected: [number, number] = [0, 0];
     let unsettled = 0;
+    const settled: SettledPart[] = [];
     if (segments === null) {
       unsettled = fallbackValues.reduce((s, v) => s + v, 0);
     } else {
       for (const s of segments) {
         if (s.points) {
+          const winnerSide: 0 | 1 | null = s.points[0] > s.points[1] ? 0 : s.points[1] > s.points[0] ? 1 : null;
+          const hole = s.state === 'won' && s.holes && s.thru > 0 ? (s.holes[s.thru - 1] ?? null) : null;
+          const result = hole === null ? undefined : m.holeResults?.find((h) => h.hole === hole);
+          settled.push({
+            key: s.key,
+            winnerSide,
+            winnerTeamId: winnerSide === null ? null : winnerSide === 0 ? a.team : b.team,
+            margin: s.state === 'won' ? s.margin ?? null : null,
+            hole,
+            playerId: winnerSide === null || !result ? null : result.counted[winnerSide],
+            winnerIds: winnerSide === null ? [] : [...m.sides[winnerSide].playerIds],
+            loserIds: winnerSide === null ? [] : [...m.sides[winnerSide === 0 ? 1 : 0].playerIds],
+          });
           points[0] += s.points[0];
           points[1] += s.points[1];
           projected[0] += s.points[0];
@@ -124,7 +165,7 @@ export function matchTeamLines(matches: MatchIn[], teamOf: (id: string) => strin
         }
       }
     }
-    return { groupId: m.groupId, matchId: m.matchId, teams: [a.team, b.team], problem: null, points, projected, unsettled };
+    return { groupId: m.groupId, matchId: m.matchId, teams: [a.team, b.team], problem: null, points, projected, unsettled, settled };
   });
 }
 
@@ -249,4 +290,71 @@ export function tournamentTeams(teamIds: string[], rounds: RoundTeamTotals[]): T
     }
   }
   return [...out.values()].sort((a, b) => b.points - a.points || b.projected - a.projected || a.teamId.localeCompare(b.teamId));
+}
+
+// ---- the cup: dormant, won -------------------------------------------------------------------------------------------
+
+export type CupState = 'open' | 'dormant' | 'won' | 'tied';
+
+export interface CupResult {
+  state: CupState;
+  // The team in front; null while open.
+  leaderTeamId: string | null;
+}
+
+// Where the whole team competition stands, from each team's settled points and the most it can still add.
+//   open     someone behind can still pass the leader, or the leader is not alone in front
+//   dormant  the leader can no longer lose, but a rival can still tie it (it has not won yet)
+//   won      no rival can reach the leader's points, whatever is still to play
+//   tied     everything is played and the top teams are level
+// Points only ever go up as parts settle, so the leader's final total is at least what it has now.
+export function cupState(teams: { teamId: string; points: number; remaining: number }[]): CupResult {
+  const open: CupResult = { state: 'open', leaderTeamId: null };
+  if (teams.length < 2) return open;
+  const ranked = [...teams].sort((a, b) => b.points - a.points || (a.teamId < b.teamId ? -1 : 1));
+  const [leader, second] = ranked;
+  const rivals = ranked.slice(1);
+  const best = (t: { points: number; remaining: number }) => t.points + t.remaining;
+  const finished = ranked.every((t) => t.remaining === 0);
+  if (finished) {
+    if (leader.points <= 0) return open;
+    return leader.points > second.points ? { state: 'won', leaderTeamId: leader.teamId } : { state: 'tied', leaderTeamId: null };
+  }
+  if (leader.points <= second.points) return open;
+  if (rivals.every((r) => leader.points > best(r))) return { state: 'won', leaderTeamId: leader.teamId };
+  if (rivals.every((r) => leader.points >= best(r))) return { state: 'dormant', leaderTeamId: leader.teamId };
+  return open;
+}
+
+export interface CupAnnounced {
+  dormant: string | null;
+  decided: string | null;
+}
+
+export interface CupAnnouncement {
+  kind: 'dormant' | 'decided';
+  // The team in front, or null when the cup finished level.
+  leaderTeamId: string | null;
+}
+
+// What to announce now, given what has been announced before. Each announcement is made once for a given team: a correction
+// that takes a result back and then a score that restores it announces it again, because it is news again.
+export function cupAnnouncements(result: CupResult, announced: CupAnnounced): { announce: CupAnnouncement[]; announced: CupAnnounced } {
+  const next: CupAnnounced = { ...announced };
+  const out: CupAnnouncement[] = [];
+  if (result.state === 'open') {
+    next.dormant = null;
+    next.decided = null;
+  } else if (result.state === 'dormant') {
+    next.decided = null;
+    if (announced.dormant !== result.leaderTeamId) out.push({ kind: 'dormant', leaderTeamId: result.leaderTeamId });
+    next.dormant = result.leaderTeamId;
+  } else {
+    const key = result.state === 'tied' ? 'tie' : result.leaderTeamId;
+    if (announced.decided !== key) out.push({ kind: 'decided', leaderTeamId: result.leaderTeamId });
+    next.decided = key;
+    // Having won, there is nothing left to say about not being able to lose.
+    next.dormant = result.leaderTeamId;
+  }
+  return { announce: out, announced: next };
 }
