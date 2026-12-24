@@ -3,6 +3,7 @@ import * as logger from 'firebase-functions/logger';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 
 import { getDb } from './firestore';
+import { strokesReceivedOn } from './holeStrokes';
 import { planLateScoreNotice } from './roundEnd';
 import { planRoundStart } from './roundStart';
 import { ROUND_STATUS } from './rounds';
@@ -111,6 +112,14 @@ export async function processSubmission(
     const player = playerSnap.data();
     const card = cardSnap.data();
 
+    // A net double bogey maximum depends on the handicap strokes this player gets on the hole.
+    let received: number | null | undefined;
+    if (round?.scoring?.maxScore?.mode === 'netDoubleBogey') {
+      const pickSnap = await tx.get(roundRef.collection('roundPlayers').doc(fields.playerId));
+      usage.read();
+      received = strokesReceivedOn(round as never, fields.playerId, player?.handicap, pickSnap.data(), fields.hole);
+    }
+
     // Pull a clock that runs ahead back to the server's.
     const skewed = fields.clientTime > now + CLOCK_SKEW_ALLOWANCE_MS;
     const clientTime = skewed ? now : fields.clientTime;
@@ -119,6 +128,7 @@ export async function processSubmission(
     const reviewStarted = round?.reviewStartedAt as Timestamp | undefined;
     const ctx: DecisionContext = {
       submission,
+      received,
       tournament: {
         suspended: !tournament || tournament.status !== 'active',
         organizerId: tournament?.organizerId ?? null,
@@ -175,7 +185,7 @@ export async function processSubmission(
       groupLock?.apply(fields.enteredBy);
       lateNotice?.apply(fields.playerId, fields.hole);
       // A pickup is recorded as the round's maximum for the hole, and the phone's own number is kept beside it.
-      const pickup = fields.kind === 'pickup' ? pickupValue(round!.scoring, round!.course?.holes[fields.hole - 1]?.par ?? null) : null;
+      const pickup = fields.kind === 'pickup' ? pickupValue(round!.scoring, round!.course?.holes[fields.hole - 1]?.par ?? null, received === undefined ? 0 : received) : null;
       const strokes = pickup ?? fields.strokes;
       tx.set(scoreRef, {
         playerId: fields.playerId,

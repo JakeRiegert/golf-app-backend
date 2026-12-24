@@ -10,6 +10,7 @@ import { evaluateRoundMatches, pendingParts, readMatchData } from './match';
 import { Decision, matchSettingsOf } from './matchRules';
 import { playRange } from './roundRules';
 import { ROUND_STATUS } from './rounds';
+import { strokesReceivedOn } from './holeStrokes';
 import { maxScoreFor, pickupValue, REJECTION_REASONS } from './scoreRules';
 import { groupSkinsImpact, readGroupGame } from './groupSkins';
 import { evaluateSkins, readSkinsData, skinsImpact, SkinsImpact, skinsSettingsOf } from './skins';
@@ -443,8 +444,15 @@ export async function correctScore(
 
     const par = round.course?.holes?.[(hole as number) - 1]?.par ?? null;
     if (kind === 'pickup' && round.scoring.maxScore.mode === 'none') throw new HttpsError('invalid-argument', REJECTION_REASONS.noPickups);
-    const pickup = kind === 'pickup' ? pickupValue(round.scoring, par) : null;
-    if (pickup === null && (strokes as number) > maxScoreFor(round.scoring, par)) throw new HttpsError('invalid-argument', REJECTION_REASONS.overMax);
+    // A net double bogey maximum depends on the handicap strokes this player gets on the hole.
+    let received: number | null = 0;
+    if (round.scoring.maxScore.mode === 'netDoubleBogey') {
+      const [pickSnap, rosterSnap] = await Promise.all([roundRef.collection('roundPlayers').doc(playerId).get(), tournamentRef.collection('players').doc(playerId).get()]);
+      usage.read(2);
+      received = strokesReceivedOn(round as never, playerId, rosterSnap.data()?.handicap, pickSnap.data(), hole as number);
+    }
+    const pickup = kind === 'pickup' ? pickupValue(round.scoring, par, received) : null;
+    if (pickup === null && (strokes as number) > maxScoreFor(round.scoring, par, received)) throw new HttpsError('invalid-argument', REJECTION_REASONS.overMax);
     const recorded = pickup ?? (strokes as number);
 
     const groupQuery = await tx.get(roundRef.collection('groups').where('playerIds', 'array-contains', playerId).limit(1));

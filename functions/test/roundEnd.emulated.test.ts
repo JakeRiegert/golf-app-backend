@@ -45,7 +45,7 @@ async function setup(roundInput: Record<string, unknown> = {}) {
   const round = await createRound(
     db,
     'org',
-    { tournamentId: t.id, date: '2026-11-14', holesPlanned: 9, course: course as never, ...roundInput },
+    { tournamentId: t.id, date: '2026-11-14', holesPlanned: 9, course: course as never, scoring: { maxScore: { mode: 'doublePar' } }, ...roundInput },
     u(),
   );
   const set = await setGroups(

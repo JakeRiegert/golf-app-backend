@@ -15,6 +15,7 @@ function ctx(over: Partial<DecisionContext> & { submission?: Partial<DecisionCon
       : over.round,
     group: over.group === undefined ? { playerIds: ['p1', 'p2'] } : over.group,
     player: over.player === undefined ? { withdrawn: false } : over.player,
+    ...(over.received !== undefined ? { received: over.received } : {}),
   };
 }
 const round = (over: Record<string, unknown>) => ({ ...ctx().round!, ...over });
@@ -120,8 +121,25 @@ describe('decideSubmission', () => {
 
   it('applies the maximum score for the hole\'s par', () => {
     // hole 2 is a par 4 in the test course: double par is 8.
-    expect(decideSubmission(ctx({ submission: { strokes: 8 } })).outcome).toBe('accepted');
-    expect(decideSubmission(ctx({ submission: { strokes: 9 } })).reason).toBe('overMax');
+    const doublePar = round({ scoring: { ...DEFAULT_SCORING, maxScore: { mode: 'doublePar', value: null } } });
+    expect(decideSubmission(ctx({ round: doublePar, submission: { strokes: 8 } })).outcome).toBe('accepted');
+    expect(decideSubmission(ctx({ round: doublePar, submission: { strokes: 9 } })).reason).toBe('overMax');
+  });
+
+  it('net double bogey: par + 2 + the strokes the player gets on the hole, par + 5 without a handicap', () => {
+    // the default scoring is net double bogey; hole 2 is a par 4.
+    expect(decideSubmission(ctx({ received: 1, submission: { strokes: 7 } })).outcome).toBe('accepted');
+    expect(decideSubmission(ctx({ received: 1, submission: { strokes: 8 } })).reason).toBe('overMax');
+    expect(decideSubmission(ctx({ received: 0, submission: { strokes: 7 } })).reason).toBe('overMax');
+    expect(decideSubmission(ctx({ received: null, submission: { strokes: 9 } })).outcome).toBe('accepted');
+    expect(decideSubmission(ctx({ received: null, submission: { strokes: 10 } })).reason).toBe('overMax');
+  });
+
+  it('net double bogey records a pickup as that maximum', () => {
+    expect(pickupValue(DEFAULT_SCORING, 4, 1)).toBe(7);
+    expect(pickupValue(DEFAULT_SCORING, 4, null)).toBe(9);
+    expect(pickupValue(DEFAULT_SCORING, 4, -1)).toBe(5);
+    expect(maxScoreFor(DEFAULT_SCORING, null, 2)).toBe(MAX_STROKES);
   });
 
   it('review: a score entered before review began is kept and flagged; one entered after is refused for players', () => {

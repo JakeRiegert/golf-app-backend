@@ -44,7 +44,8 @@ async function rejection(promise: Promise<unknown>): Promise<HttpsError> {
 async function setup() {
   const t = await createTournament(db, 'org', { name: 'Score Cup', startDate: '2026-11-13', endDate: '2026-11-15' }, u());
   for (const p of ['p1', 'p2', 'p3', 'p4']) await joinTournament(db, p, { inviteCode: t.inviteCode }, u());
-  const round = await createRound(db, 'org', { tournamentId: t.id, date: '2026-11-14', course: { name: 'C', holes } as never }, u());
+  // These tests are about the double par maximum; the net double bogey default has its own tests.
+  const round = await createRound(db, 'org', { tournamentId: t.id, date: '2026-11-14', course: { name: 'C', holes } as never, scoring: { maxScore: { mode: 'doublePar' } } }, u());
   const set = await setGroups(
     db,
     'org',
@@ -170,7 +171,7 @@ describe('accepting a score', () => {
     // Clearing the tournament default goes back to the standard rules for rounds made afterwards.
     await updateTournament(db, 'org', { tournamentId: t.id, defaultScoring: null }, u());
     const later = await createRound(db, 'org', { tournamentId: t.id, date: '2026-11-13' }, u());
-    expect((await roundDoc(t.id, later.id)).scoring.maxScore).toEqual({ mode: 'doublePar', value: null });
+    expect((await roundDoc(t.id, later.id)).scoring.maxScore).toEqual({ mode: 'netDoubleBogey', value: null });
   });
 
   it('a 14 on a par 4 is turned away when the round keeps the usual maximum', async () => {

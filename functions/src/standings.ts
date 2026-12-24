@@ -5,6 +5,8 @@ import { refreshRoundRecapSafely } from './recap';
 import { Course, parForTable, playRange, RatingTable } from './roundRules';
 import { refreshGroupSkinsSafely } from './groupSkins';
 import { refreshMatchSafely } from './match';
+import { refreshStablefordOverall } from './stablefordOverall';
+import { cleanStablefordConfig, stablefordStandings } from './stablefordRules';
 import { refreshTeamPointsSafely } from './teamPoints';
 import { matchSettingsOf } from './matchRules';
 import { refreshSkinsSafely, skinsSettingsOf } from './skins';
@@ -32,6 +34,7 @@ import { UsageTracker } from './usage';
 
 export const STANDINGS_VERSION = 1;
 export const STROKE_PLAY = 'strokePlay';
+export const STABLEFORD = 'stableford';
 
 export interface RecomputeResult {
   written: boolean;
@@ -107,6 +110,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   let outstanding = 0;
 
   const lines: PlayerLine[] = [];
+  const handicaps = new Map<string, number | null>();
   const extras = new Map<string, Record<string, unknown>>();
   const ids = [...field].sort();
   for (const playerId of ids) {
@@ -135,6 +139,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
       holes = buildHoleTable(course, table, playing, holesInPlay, scores);
     }
     lines.push({ playerId, holes, hasNet: playing !== null });
+    handicaps.set(playerId, index);
     // Holes this player has not scored. An organizer's "incomplete" mark only counts while holes are still missing, so
     // entering the missing scores later clears it without another step. Such a player is listed with their score but
     // has no position; a player with holes missing and no mark is counted as outstanding (the round cannot end yet).
@@ -197,9 +202,45 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
     usage.wrote();
     return true;
   });
+  // Stableford, when the round plays it, is a second leaderboard from the same cards (stablefordRules.ts).
+  const stablefordFormat = ((round.formats ?? []) as { formatId?: string; config?: unknown }[]).find((f) => f.formatId === STABLEFORD);
+  if (stablefordFormat && course) {
+    const config = cleanStablefordConfig(stablefordFormat.config);
+    if (typeof config !== 'string') {
+      const sfRows = stablefordStandings(
+        lines.map((l) => ({ ...l, handicap: handicaps.get(l.playerId) ?? null })),
+        { holesInPlay: holesInPlay.length, config, countback: round.scoring?.tiebreak === 'countback', unranked },
+      ).map((row) => ({ ...row, ...extras.get(row.playerId) }));
+      sfRows.sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.playerId.localeCompare(b.playerId));
+      const sfDoc = {
+        formatId: STABLEFORD,
+        version: STANDINGS_VERSION,
+        ready: true,
+        config,
+        roundStatus: round.status,
+        provisional: round.status !== 'finalized',
+        ended: round.status === 'finalized',
+        amendments: typeof round.amendments === 'number' ? round.amendments : 0,
+        outstanding,
+        holesInPlay: holesInPlay.length,
+        rows: sfRows,
+        basisMs,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      const sfRef = roundRef.collection('standings').doc(STABLEFORD);
+      await db.runTransaction(async (tx) => {
+        const stored = (await tx.get(sfRef)).data();
+        usage.read();
+        if (stored && stored.version === STANDINGS_VERSION && typeof stored.basisMs === 'number' && stored.basisMs >= basisMs && JSON.stringify(stored.config) === JSON.stringify(config)) return;
+        tx.set(sfRef, sfDoc);
+        usage.wrote();
+      });
+    }
+  }
   // The tournament leaderboard adds the rounds up, so it is rebuilt after every round rebuild (also when this one was
   // already up to date: an earlier run may have failed after writing the round but before the tournament).
   await refreshTournamentStandings(db, tournamentId, usage);
+  if (stablefordFormat) await refreshStablefordOverall(db, tournamentId, usage);
   if (skinsSettingsOf(round).enabled) await refreshSkinsSafely(db, tournamentId, roundId, usage);
   if (round.hasGroupSkins === true) await refreshGroupSkinsSafely(db, tournamentId, roundId, usage);
   if (matchSettingsOf(round).enabled) await refreshMatchSafely(db, tournamentId, roundId, usage);

@@ -276,9 +276,10 @@ describe('formats and scoring', () => {
   it('fills scoring defaults and checks the maximum score', () => {
     expect(cleanScoring({})).toEqual({
       handicapMode: 'net',
-      maxScore: { mode: 'doublePar', value: null },
+      maxScore: { mode: 'netDoubleBogey', value: null },
       tiebreak: null,
     });
+    expect(cleanScoring({ maxScore: { mode: 'doublePar' } }).maxScore).toEqual({ mode: 'doublePar', value: null });
     expect(cleanScoring({ handicapMode: 'gross', maxScore: { mode: 'fixed', value: 8 }, tiebreak: 'countback' })).toEqual({
       handicapMode: 'gross',
       maxScore: { mode: 'fixed', value: 8 },

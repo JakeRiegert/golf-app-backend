@@ -39,6 +39,8 @@ export interface SubmissionFields {
 
 export interface DecisionContext {
   submission: SubmissionFields;
+  // The subject's handicap strokes on this hole (null: no handicap). Only the net double bogey maximum reads it.
+  received?: number | null;
   tournament: { suspended: boolean; organizerId: string | null; coAdminId: string | null };
   round: {
     status: string;
@@ -65,10 +67,13 @@ export interface Decision {
 
 // The most strokes a hole may show in this round: the round's maximum-score setting applied to the hole's par.
 // Without a course snapshot there is no par to apply it to, so only the app-wide bound holds.
-export function maxScoreFor(scoring: Scoring, par: number | null): number {
+// `received` is the player's handicap strokes on the hole, used only by the net double bogey maximum: a number
+// (0 when none is known), or null for a player with no handicap (par + 5).
+export function maxScoreFor(scoring: Scoring, par: number | null, received: number | null = 0): number {
   let cap = MAX_STROKES;
   if (par !== null) {
-    if (scoring.maxScore.mode === 'doublePar') cap = par * 2;
+    if (scoring.maxScore.mode === 'netDoubleBogey') cap = received === null ? par + 5 : Math.max(1, par + 2 + received);
+    else if (scoring.maxScore.mode === 'doublePar') cap = par * 2;
     else if (scoring.maxScore.mode === 'doubleBogey') cap = par + 2;
     else if (scoring.maxScore.value !== null) cap = scoring.maxScore.value;
   } else if (scoring.maxScore.mode === 'fixed' && scoring.maxScore.value !== null) {
@@ -82,10 +87,10 @@ export function maxScoreFor(scoring: Scoring, par: number | null): number {
 // a score the player really made, because at equal strokes a real score beats a pickup (the tiebreak in the
 // scoring layer reads `kind`). Null when the maximum cannot be worked out (no course, so no par to apply
 // "double par" to); the phone's own number is kept then.
-export function pickupValue(scoring: Scoring, par: number | null): number | null {
+export function pickupValue(scoring: Scoring, par: number | null, received: number | null = 0): number | null {
   if (scoring.maxScore.mode === 'none') return null;
   if (scoring.maxScore.mode === 'fixed') return scoring.maxScore.value === null ? null : Math.min(scoring.maxScore.value, MAX_STROKES);
-  return par === null ? null : maxScoreFor(scoring, par);
+  return par === null ? null : maxScoreFor(scoring, par, received);
 }
 
 export const isAdminUid =(tournament: DecisionContext['tournament'], uid: string): boolean =>
@@ -118,8 +123,9 @@ export function decideSubmission(ctx: DecisionContext): Decision {
   if (submission.kind === 'pickup' && round.scoring.maxScore.mode === 'none') return reject('noPickups');
   // A pickup is recorded as the maximum whatever number came with it (see pickupValue), so only a played score,
   // or a pickup whose maximum cannot be worked out, is checked against the maximum.
-  const pickupKnown = submission.kind === 'pickup' && pickupValue(round.scoring, par) !== null;
-  if (!pickupKnown && submission.strokes > maxScoreFor(round.scoring, par)) return reject('overMax');
+  const received = ctx.received === undefined ? 0 : ctx.received;
+  const pickupKnown = submission.kind === 'pickup' && pickupValue(round.scoring, par, received) !== null;
+  if (!pickupKnown && submission.strokes > maxScoreFor(round.scoring, par, received)) return reject('overMax');
 
   if (round.status === 'pending_review' || round.status === 'finalized') {
     // A score the phone entered before review began but only managed to send afterwards is a real score: keep it

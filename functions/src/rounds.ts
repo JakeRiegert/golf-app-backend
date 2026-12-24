@@ -1,5 +1,6 @@
 import { DocumentData, DocumentReference, FieldValue, Firestore, Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
+import * as logger from 'firebase-functions/logger';
 
 import { announce, logActivity } from './activity';
 import { assertAdmin, requireId, requireTournamentId } from './authz';
@@ -27,6 +28,8 @@ import {
   Scoring,
 } from './roundRules';
 import { RoundSkins, SKINS_OFF, skinsSettingsOf } from './skins';
+import { refreshStablefordOverall } from './stablefordOverall';
+import { recomputeStandings } from './standings';
 import { refreshSkinsBoardSafely } from './skinsBoard';
 import { planForNewRound } from './skinsPlan';
 import { cleanDate } from './tournaments';
@@ -316,7 +319,10 @@ export async function updateRound(
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
 
-  return db.runTransaction(async (tx) => {
+  // Changing the formats or the scoring of a round that is being played moves its leaderboards, so they are rebuilt.
+  let rebuild: { stablefordOff: boolean } | null = null;
+  const view = await db.runTransaction(async (tx) => {
+    rebuild = null;
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
     const snap = await tx.get(roundRef);
     usage.read();
@@ -425,6 +431,9 @@ export async function updateRound(
     }
     tx.update(roundRef, updates);
     usage.wrote();
+    if (current.status === ROUND_STATUS.LIVE && (changed.includes('formats') || changed.includes('scoring'))) {
+      rebuild = { stablefordOff: changed.includes('formats') && !formats.some((f) => f.formatId === 'stableford') };
+    }
     for (const doc of staleTees) {
       tx.update(doc.ref, { teeId: null, updatedAt: FieldValue.serverTimestamp() });
       usage.wrote();
@@ -452,6 +461,17 @@ export async function updateRound(
     });
     return toView(roundId, { ...current, ...updates });
   });
+  const plan = rebuild as { stablefordOff: boolean } | null;
+  if (plan) {
+    try {
+      if (plan.stablefordOff) await roundRef.collection('standings').doc('stableford').delete();
+      await recomputeStandings(db, tournamentId, roundId, usage);
+      if (plan.stablefordOff) await refreshStablefordOverall(db, tournamentId, usage);
+    } catch (error) {
+      logger.error('round_rebuild_failed', { event: 'round_rebuild_failed', tournamentId, roundId, error: String(error) });
+    }
+  }
+  return view;
 }
 
 export interface DeleteRoundInput {

@@ -11,6 +11,7 @@ import {
   MAX_TEE_SETS,
   MAX_TEES_LENGTH,
 } from './limits';
+import { cleanStablefordConfig } from './stablefordRules';
 
 // Pure validation and small helpers for rounds and their groups (docs/rounds-data-model.md, sections 2.1
 // and 2.2). No database in here, so every rule is unit tested with plain data. Each `clean...` function
@@ -379,6 +380,12 @@ export function cleanFormats(value: unknown): RoundFormat[] {
     seen.add(raw.formatId as string);
     const config = raw.config === undefined ? {} : raw.config;
     if (!isPlainObject(config) || stableStringify(config).length > 2000) bad(`formats[${i}].config must be a small object`);
+    // Stableford keeps its whole, cleaned setting, so what a round plays does not change if the defaults ever do.
+    if (raw.formatId === 'stableford') {
+      const cleaned = cleanStablefordConfig(config);
+      if (typeof cleaned === 'string') return bad(`formats[${i}].${cleaned}`);
+      return { formatId: 'stableford', config: cleaned as unknown as Record<string, unknown> };
+    }
     return { formatId: raw.formatId as string, config: config as Record<string, unknown> };
   });
 }
@@ -388,13 +395,14 @@ export const DEFAULT_FORMATS: RoundFormat[] = [{ formatId: 'strokePlay', config:
 export interface Scoring {
   handicapMode: 'gross' | 'net';
   // 'none' records the real score with no maximum (some formats, such as a high school match, need every stroke).
-  maxScore: { mode: 'doublePar' | 'doubleBogey' | 'fixed' | 'none'; value: number | null };
+  maxScore: { mode: 'netDoubleBogey' | 'doublePar' | 'doubleBogey' | 'fixed' | 'none'; value: number | null };
   tiebreak: 'countback' | null;
 }
 
 export const DEFAULT_SCORING: Scoring = {
   handicapMode: 'net',
-  maxScore: { mode: 'doublePar', value: null },
+  // The World Handicap System's maximum hole score: par + 2 + the handicap strokes on the hole, par + 5 with no handicap.
+  maxScore: { mode: 'netDoubleBogey', value: null },
   tiebreak: null,
 };
 
@@ -410,8 +418,8 @@ export function cleanScoring(value: unknown, base: Scoring = DEFAULT_SCORING): S
   if (!isPlainObject(rawMax)) return bad('scoring.maxScore must be an object');
   onlyKeys('scoring.maxScore', rawMax, ['mode', 'value']);
   const mode = rawMax.mode ?? base.maxScore.mode;
-  if (mode !== 'doublePar' && mode !== 'doubleBogey' && mode !== 'fixed' && mode !== 'none') {
-    bad("scoring.maxScore.mode must be 'doublePar', 'doubleBogey', 'fixed' or 'none'");
+  if (mode !== 'netDoubleBogey' && mode !== 'doublePar' && mode !== 'doubleBogey' && mode !== 'fixed' && mode !== 'none') {
+    bad("scoring.maxScore.mode must be 'netDoubleBogey', 'doublePar', 'doubleBogey', 'fixed' or 'none'");
   }
   let maxValue: number | null = null;
   if (mode === 'fixed') {
@@ -426,7 +434,7 @@ export function cleanScoring(value: unknown, base: Scoring = DEFAULT_SCORING): S
 
   return {
     handicapMode: handicapMode as 'gross' | 'net',
-    maxScore: { mode: mode as 'doublePar' | 'doubleBogey' | 'fixed' | 'none', value: maxValue },
+    maxScore: { mode: mode as Scoring['maxScore']['mode'], value: maxValue },
     tiebreak: tiebreak as 'countback' | null,
   };
 }

@@ -12,7 +12,7 @@ async function setupRound() {
   const a = await joinedPlayer(trip, 'a');
   const b = await joinedPlayer(trip, 'b');
   const c = await joinedPlayer(trip, 'c');
-  const round = await ok(trip.organizer, 'createRound', { tournamentId: trip.tournamentId, date: '2026-11-14', course: { name: 'C', holes } });
+  const round = await ok(trip.organizer, 'createRound', { tournamentId: trip.tournamentId, date: '2026-11-14', course: { name: 'C', holes }, scoring: { maxScore: { mode: 'doublePar' } } });
   const set = await ok(trip.organizer, 'setGroups', {
     tournamentId: trip.tournamentId,
     roundId: round.id,
