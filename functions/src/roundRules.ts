@@ -11,6 +11,7 @@ import {
   MAX_TEE_SETS,
   MAX_TEES_LENGTH,
 } from './limits';
+import { cleanBestBallConfig } from './bestBallRules';
 import { cleanStablefordConfig } from './stablefordRules';
 
 // Pure validation and small helpers for rounds and their groups (docs/rounds-data-model.md, sections 2.1
@@ -386,6 +387,11 @@ export function cleanFormats(value: unknown): RoundFormat[] {
       if (typeof cleaned === 'string') return bad(`formats[${i}].${cleaned}`);
       return { formatId: 'stableford', config: cleaned as unknown as Record<string, unknown> };
     }
+    if (raw.formatId === 'bestBall') {
+      const cleaned = cleanBestBallConfig(config);
+      if (typeof cleaned === 'string') return bad(`formats[${i}].${cleaned}`);
+      return { formatId: 'bestBall', config: cleaned as unknown as Record<string, unknown> };
+    }
     return { formatId: raw.formatId as string, config: config as Record<string, unknown> };
   });
 }
@@ -396,14 +402,16 @@ export interface Scoring {
   handicapMode: 'gross' | 'net';
   // 'none' records the real score with no maximum (some formats, such as a high school match, need every stroke).
   maxScore: { mode: 'netDoubleBogey' | 'doublePar' | 'doubleBogey' | 'fixed' | 'none'; value: number | null };
-  tiebreak: 'countback' | null;
+  // How a tie after the final hole is broken: 'hardestHoles' (the better score on the hardest hole, then the next hardest, and so
+  // on), 'countback' (the last half of the holes, then a third, a sixth and the last hole) or null (the tie stays).
+  tiebreak: 'hardestHoles' | 'countback' | null;
 }
 
 export const DEFAULT_SCORING: Scoring = {
   handicapMode: 'net',
   // The World Handicap System's maximum hole score: par + 2 + the handicap strokes on the hole, par + 5 with no handicap.
   maxScore: { mode: 'netDoubleBogey', value: null },
-  tiebreak: null,
+  tiebreak: 'hardestHoles',
 };
 
 // Settings that were not given keep their value from `base` (the defaults unless the caller passes the round's
@@ -430,12 +438,12 @@ export function cleanScoring(value: unknown, base: Scoring = DEFAULT_SCORING): S
   }
 
   const tiebreak = value.tiebreak === undefined ? base.tiebreak : value.tiebreak;
-  if (tiebreak !== null && tiebreak !== 'countback') bad("scoring.tiebreak must be 'countback' or null");
+  if (tiebreak !== null && tiebreak !== 'countback' && tiebreak !== 'hardestHoles') bad("scoring.tiebreak must be 'hardestHoles', 'countback' or null");
 
   return {
     handicapMode: handicapMode as 'gross' | 'net',
     maxScore: { mode: mode as Scoring['maxScore']['mode'], value: maxValue },
-    tiebreak: tiebreak as 'countback' | null,
+    tiebreak: tiebreak as Scoring['tiebreak'],
   };
 }
 
@@ -460,6 +468,22 @@ export interface MatchSpec {
   sides: [Side, Side];
 }
 
+// A side for a team format (best ball, later scramble and alternate shot): 2 to 4 players of one group who share a score.
+// The id is kept while the same players stay together; a new side gets its id from the server.
+export interface TeamSideInput {
+  id?: string;
+  playerIds?: string[];
+}
+
+export interface TeamSide {
+  id: string | null;
+  playerIds: string[];
+}
+
+export const MAX_TEAM_SIDES_PER_GROUP = 4;
+export const MIN_SIDE_SIZE = 2;
+export const MAX_SIDE_SIZE = 4;
+
 export interface GroupInput {
   id?: string;
   playerIds?: string[];
@@ -467,6 +491,8 @@ export interface GroupInput {
   teeHole?: number;
   // Left out: the group keeps the matches it has. null or []: no matches.
   matches?: MatchSpecInput[] | null;
+  // Left out: the group keeps the sides it has. null or []: no sides.
+  teamSides?: TeamSideInput[] | null;
   // The field a client used before matches existed; accepted and ignored so an old page can still save a group.
   sides?: unknown;
 }
@@ -478,6 +504,8 @@ export interface CleanGroup {
   teeHole: number;
   // null when the input did not mention matches (keep the group's existing ones).
   matches: MatchSpec[] | null;
+  // null when the input did not mention sides (keep the group's existing ones).
+  teamSides: TeamSide[] | null;
 }
 
 export const MAX_MATCHES_PER_GROUP = 4;
@@ -500,7 +528,7 @@ export function cleanGroups(
   return value.map((raw: unknown, i: number): CleanGroup => {
     const label = `group ${i + 1}`;
     if (!isPlainObject(raw)) return bad(`${label} must be an object`);
-    onlyKeys(label, raw, ['id', 'playerIds', 'teeTime', 'teeHole', 'matches', 'sides']);
+    onlyKeys(label, raw, ['id', 'playerIds', 'teeTime', 'teeHole', 'matches', 'sides', 'teamSides']);
 
     let id: string | null = null;
     if (raw.id !== undefined && raw.id !== null) {
@@ -562,6 +590,34 @@ export function cleanGroups(
         matches!.push({ id: matchId, sides: [sides[0], sides[1]] });
       }
     }
-    return { id, playerIds: playerIds as string[], teeTime, teeHole: teeHole as number, matches };
+    const teamSides: TeamSide[] | null = raw.teamSides === undefined ? null : [];
+    if (raw.teamSides !== undefined && raw.teamSides !== null) {
+      if (!Array.isArray(raw.teamSides)) bad(`${label}: teamSides must be a list`);
+      if ((raw.teamSides as unknown[]).length > MAX_TEAM_SIDES_PER_GROUP) bad(`${label}: at most ${MAX_TEAM_SIDES_PER_GROUP} sides in a group`);
+      const onASide = new Set<string>();
+      const sideIds = new Set<string>();
+      for (const rawSide of raw.teamSides as unknown[]) {
+        if (!isPlainObject(rawSide)) return bad(`${label}: each side must be an object with playerIds`);
+        onlyKeys(`${label} side`, rawSide, ['id', 'playerIds']);
+        let sideId: string | null = null;
+        if (rawSide.id !== undefined && rawSide.id !== null) {
+          if (typeof rawSide.id !== 'string' || !ID_PATTERN.test(rawSide.id)) bad(`${label}: a side id is not valid`);
+          if (sideIds.has(rawSide.id as string)) bad(`${label}: a side id appears twice`);
+          sideIds.add(rawSide.id as string);
+          sideId = rawSide.id as string;
+        }
+        if (!Array.isArray(rawSide.playerIds) || rawSide.playerIds.length < MIN_SIDE_SIZE || rawSide.playerIds.length > MAX_SIDE_SIZE) {
+          bad(`${label}: a side has ${MIN_SIDE_SIZE} to ${MAX_SIDE_SIZE} players`);
+        }
+        const ids = (rawSide.playerIds as unknown[]).map((player) => {
+          if (typeof player !== 'string' || !(playerIds as string[]).includes(player)) bad(`${label}: a side lists a player who is not in the group`);
+          if (onASide.has(player as string)) bad(`${label}: a player is on more than one side`);
+          onASide.add(player as string);
+          return player as string;
+        });
+        teamSides!.push({ id: sideId, playerIds: ids });
+      }
+    }
+    return { id, playerIds: playerIds as string[], teeTime, teeHole: teeHole as number, matches, teamSides };
   });
 }

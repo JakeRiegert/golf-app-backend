@@ -149,6 +149,8 @@ export interface StablefordOptions {
   holesInPlay: number;
   config: StablefordConfig;
   countback: boolean;
+  // The holes in play, hardest first: a tie goes to the player with more points on the hardest hole, then the next (see strokePlay.ts).
+  hardestOrder?: number[] | null;
   unranked?: ReadonlySet<string>;
 }
 
@@ -174,6 +176,18 @@ export function stablefordStandings(players: StablefordPlayer[], options: Stable
     if (!finished(a) || !finished(b)) return 0;
     const pickupDiff = pickups(a) - pickups(b);
     if (pickupDiff !== 0) return pickupDiff;
+    if (options.hardestOrder) {
+      for (const hole of options.hardestOrder) {
+        const at = (p: StablefordPlayer) => {
+          const i = p.holes.findIndex((h) => h.hole === hole);
+          return i < 0 ? null : holePointsOf(p)[i];
+        };
+        const x = at(a);
+        const y = at(b);
+        if (x === null || y === null) continue;
+        if (x !== y) return y - x;
+      }
+    }
     if (options.countback) {
       for (const k of sizes) {
         const last = (p: StablefordPlayer) => sum(holePointsOf(p).slice(-k));

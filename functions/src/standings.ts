@@ -8,6 +8,7 @@ import { refreshMatchSafely } from './match';
 import { refreshStablefordOverall } from './stablefordOverall';
 import { cleanStablefordConfig, stablefordStandings } from './stablefordRules';
 import { refreshTeamPointsSafely } from './teamPoints';
+import { bestBallConfigOf, buildBestBallRows, writeBestBall } from './bestBall';
 import { matchSettingsOf } from './matchRules';
 import { refreshSkinsSafely, skinsSettingsOf } from './skins';
 import { PlayerLine, strokePlayStandings } from './strokePlay';
@@ -94,6 +95,10 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   const holesInPlay: number[] = [];
   for (let h = range.first; h <= range.last; h++) if (!skipped.has(h)) holesInPlay.push(h);
 
+  // The holes in play, hardest first (the course's stroke index): the 'hardest holes' tiebreak looks at them in this order.
+  const hardestOrder: number[] | null =
+    round.scoring?.tiebreak === 'hardestHoles' && course ? [...holesInPlay].sort((a, b) => (course.holes[a - 1]?.strokeIndex ?? a) - (course.holes[b - 1]?.strokeIndex ?? b)) : null;
+
   // Who is in the field: everyone in a group, plus anyone who has a card (a player moved out of a group keeps theirs).
   const field = new Set<string>();
   for (const g of groups.docs) for (const id of (g.data().playerIds ?? []) as string[]) field.add(id);
@@ -163,7 +168,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   }
 
   const ranked = course
-    ? strokePlayStandings(lines, { holesInPlay: holesInPlay.length, countback: round.scoring?.tiebreak === 'countback', unranked })
+    ? strokePlayStandings(lines, { holesInPlay: holesInPlay.length, countback: round.scoring?.tiebreak === 'countback', hardestOrder, unranked })
     : [];
   const rows = course
     ? ranked.map((row) => ({ ...row, ...extras.get(row.playerId) }))
@@ -209,7 +214,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
     if (typeof config !== 'string') {
       const sfRows = stablefordStandings(
         lines.map((l) => ({ ...l, handicap: handicaps.get(l.playerId) ?? null })),
-        { holesInPlay: holesInPlay.length, config, countback: round.scoring?.tiebreak === 'countback', unranked },
+        { holesInPlay: holesInPlay.length, config, countback: round.scoring?.tiebreak === 'countback', hardestOrder, unranked },
       ).map((row) => ({ ...row, ...extras.get(row.playerId) }));
       sfRows.sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.playerId.localeCompare(b.playerId));
       const sfDoc = {
@@ -236,6 +241,22 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
         usage.wrote();
       });
     }
+  }
+  // Best ball between sides, when the round plays it, from the same cards (bestBall.ts).
+  const bestBallConfig = bestBallConfigOf(round);
+  if (bestBallConfig && course) {
+    const built = buildBestBallRows({
+      round,
+      course,
+      config: bestBallConfig,
+      holesInPlay,
+      groups: groups.docs.map((g) => ({ id: g.id, data: g.data() })),
+      picks: picksById,
+      roster: rosterById,
+      cards: cardsById,
+      incomplete: marked,
+    });
+    await writeBestBall(db, roundRef, { round, config: bestBallConfig, built, holesInPlay: holesInPlay.length, outstanding, basisMs }, usage);
   }
   // The tournament leaderboard adds the rounds up, so it is rebuilt after every round rebuild (also when this one was
   // already up to date: an earlier run may have failed after writing the round but before the tournament).

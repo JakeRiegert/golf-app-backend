@@ -48,7 +48,7 @@ export const MAX_STROKES = 30;
 // The short reason an admin gives for a change to a round (a corrected score, a handicap override, a missing card).
 export const MAX_REASON_LENGTH = 280;
 // Game formats a round may run. Stroke play (gross and net) is the first; others plug in later.
-export const FORMAT_IDS = ['strokePlay', 'stableford'] as const;
+export const FORMAT_IDS = ['strokePlay', 'stableford', 'bestBall'] as const;
 
 // Largest team wager pot an admin can record (a sanity bound, not a payments limit).
 export const MAX_WAGER_POT_AMOUNT = 100000;

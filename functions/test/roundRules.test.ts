@@ -277,7 +277,7 @@ describe('formats and scoring', () => {
     expect(cleanScoring({})).toEqual({
       handicapMode: 'net',
       maxScore: { mode: 'netDoubleBogey', value: null },
-      tiebreak: null,
+      tiebreak: 'hardestHoles',
     });
     expect(cleanScoring({ maxScore: { mode: 'doublePar' } }).maxScore).toEqual({ mode: 'doublePar', value: null });
     expect(cleanScoring({ handicapMode: 'gross', maxScore: { mode: 'fixed', value: 8 }, tiebreak: 'countback' })).toEqual({
@@ -289,6 +289,7 @@ describe('formats and scoring', () => {
     invalid(() => cleanScoring({ maxScore: { mode: 'fixed' } }), 'fixed');
     invalid(() => cleanScoring({ maxScore: { mode: 'doublePar', value: 8 } }), 'only used');
     invalid(() => cleanScoring({ tiebreak: 'coinflip' }));
+    expect(cleanScoring({ tiebreak: 'hardestHoles' }).tiebreak).toBe('hardestHoles');
     invalid(() => cleanScoring({ mulligans: true }), 'scoring.mulligans');
   });
 
@@ -296,7 +297,7 @@ describe('formats and scoring', () => {
     expect(cleanScoring({ maxScore: { mode: 'none' } })).toEqual({
       handicapMode: 'net',
       maxScore: { mode: 'none', value: null },
-      tiebreak: null,
+      tiebreak: 'hardestHoles',
     });
     invalid(() => cleanScoring({ maxScore: { mode: 'none', value: 8 } }), 'only used');
   });

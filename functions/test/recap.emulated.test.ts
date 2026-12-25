@@ -48,7 +48,7 @@ async function setup() {
   await setMyHandicap(db, 'p1', { tournamentId: t.id, handicap: 20 }, u());
   await setMyHandicap(db, 'p2', { tournamentId: t.id, handicap: 0 }, u());
   await setMyHandicap(db, 'p4', { tournamentId: t.id, handicap: 10 }, u());
-  const round = await createRound(db, 'org', { tournamentId: t.id, date: '2026-11-14', holesPlanned: 9, course: course as never }, u());
+  const round = await createRound(db, 'org', { tournamentId: t.id, date: '2026-11-14', holesPlanned: 9, course: course as never, scoring: { tiebreak: null } }, u());
   const set = await setGroups(
     db,
     'org',

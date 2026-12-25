@@ -38,6 +38,9 @@ export interface StrokePlayOptions {
   // How many holes make a finished round (the holes in play, skipped holes removed).
   holesInPlay: number;
   countback: boolean;
+  // The holes in play, hardest first (by the course's stroke index). When given, a tie is broken by the better score on the
+  // hardest hole, then the next hardest, and so on (after pickups, before any countback).
+  hardestOrder?: number[] | null;
   // Players listed with their scores but given no position (an organizer marked their card incomplete).
   unranked?: ReadonlySet<string>;
 }
@@ -65,6 +68,16 @@ export function strokePlayStandings(players: PlayerLine[], options: StrokePlayOp
     if (!finished(a) || !finished(b)) return 0;
     const pickupDiff = pickups(a) - pickups(b);
     if (pickupDiff !== 0) return pickupDiff;
+    if (options.hardestOrder) {
+      for (const hole of options.hardestOrder) {
+        const at = (p: PlayerLine) => p.holes.find((h) => h.hole === hole);
+        const x = at(a);
+        const y = at(b);
+        if (!x || !y) continue;
+        const d = holeValue(x, view) - x.par - (holeValue(y, view) - y.par);
+        if (d !== 0) return d;
+      }
+    }
     if (options.countback) {
       for (const k of sizes) {
         const last = (p: PlayerLine) => sum(p.holes.slice(-k).map((h) => holeValue(h, view)));

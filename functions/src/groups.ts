@@ -8,7 +8,9 @@ import { MAX_GROUPS_PER_ROUND } from './limits';
 import { refreshMatchSafely } from './match';
 import { refreshTeamPointsSafely } from './teamPoints';
 import { matchSettingsOf } from './matchRules';
-import { cleanGroups, GroupInput, MatchSpec, playRange, sameValue } from './roundRules';
+import { cleanGroups, GroupInput, MatchSpec, playRange, sameValue, TeamSide } from './roundRules';
+import { bestBallConfigOf } from './bestBall';
+import { recomputeStandings } from './standings';
 import { ROUND_STATUS } from './rounds';
 import { callable, UsageTracker } from './usage';
 
@@ -31,7 +33,11 @@ export interface GroupView {
   teeTime: string | null;
   teeHole: number;
   matches: MatchSpec[];
+  teamSides: TeamSide[];
 }
+
+// The same players on a side, in any order.
+const samePlayers = (a: string[], b: string[]) => sameValue([...a].sort(), [...b].sort());
 
 // The same pairing: each side holds the same players. Which side is which matters, because a concession names a side.
 function samePairing(a: MatchSpec, b: MatchSpec): boolean {
@@ -62,9 +68,11 @@ export async function setGroups(
   const groupsRef = roundRef.collection('groups');
 
   let boardStale = false;
+  let sidesStale = false;
   let changedGroups = false;
   const result = await db.runTransaction(async (tx) => {
     boardStale = false;
+    sidesStale = false;
     changedGroups = false;
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
     const roundSnap = await tx.get(roundRef);
@@ -154,6 +162,15 @@ export async function setGroups(
               const known = earlier.find((e) => e.id === m.id);
               return { id: known && samePairing(known, m) ? known.id : groupsRef.doc().id, sides: m.sides };
             });
+      // A side keeps its id while the same players are together; sides left out of the input stay as long as their players are in the group.
+      const earlierSides = (previous?.teamSides ?? []) as TeamSide[];
+      const teamSides: TeamSide[] =
+        group.teamSides === null
+          ? earlierSides.filter((s) => s.playerIds.every((id) => group.playerIds.includes(id)))
+          : group.teamSides.map((s) => {
+              const known = earlierSides.find((e) => e.id === s.id && samePlayers(e.playerIds, s.playerIds)) ?? earlierSides.find((e) => samePlayers(e.playerIds, s.playerIds));
+              return { id: known ? known.id : groupsRef.doc().id, playerIds: s.playerIds };
+            });
       if (group.id) kept.add(group.id);
       const teeTimeMs = group.teeTime ? group.teeTime.getTime() : null;
       const now = {
@@ -162,6 +179,7 @@ export async function setGroups(
         teeTimeMs,
         teeHole: group.teeHole,
         matches,
+        teamSides,
       };
       const before = previous
         ? {
@@ -170,6 +188,7 @@ export async function setGroups(
             teeTimeMs: previous.teeTime ? (previous.teeTime as Timestamp).toMillis() : null,
             teeHole: previous.teeHole as number,
             matches: ((previous.matches ?? []) as MatchSpec[]).map((m) => ({ id: m.id, sides: m.sides })),
+            teamSides: (previous.teamSides ?? []) as TeamSide[],
           }
         : null;
 
@@ -193,6 +212,7 @@ export async function setGroups(
             teeTime: group.teeTime ? Timestamp.fromDate(group.teeTime) : null,
             teeHole: group.teeHole,
             matches,
+            teamSides,
             ...(before ? {} : { createdAt: FieldValue.serverTimestamp() }),
             updatedAt: FieldValue.serverTimestamp(),
           },
@@ -205,6 +225,7 @@ export async function setGroups(
         teeTime: group.teeTime ? group.teeTime.toISOString() : null,
         teeHole: group.teeHole,
         matches,
+        teamSides,
       });
     });
     const removed = existing.docs.filter((doc) => !kept.has(doc.id));
@@ -221,7 +242,8 @@ export async function setGroups(
     // The match board of a round under way is rebuilt below. Touching the round moves its time forward even when the only
     // change is a removed group, which would otherwise leave nothing newer than the board.
     boardStale = round.status === ROUND_STATUS.LIVE && matchSettingsOf(round).enabled;
-    if (boardStale) {
+    sidesStale = round.status === ROUND_STATUS.LIVE && bestBallConfigOf(round) !== null;
+    if (boardStale || sidesStale) {
       tx.update(roundRef, { updatedAt: FieldValue.serverTimestamp() });
       usage.wrote();
     }
@@ -250,7 +272,8 @@ export async function setGroups(
     }
     return { groups: views };
   });
-  if (boardStale) await refreshMatchSafely(db, tournamentId, roundId, usage);
+  if (sidesStale) await recomputeStandings(db, tournamentId, roundId, usage);
+  else if (boardStale) await refreshMatchSafely(db, tournamentId, roundId, usage);
   // Who plays whom decides which team a match counts for.
   if (changedGroups) await refreshTeamPointsSafely(db, tournamentId, roundId, usage);
   return result;
@@ -305,6 +328,9 @@ export async function planGroupRemoval(
             // A match names players too; one that loses a player is no longer a match, so it is dropped.
             const matches = ((data.matches ?? []) as MatchSpec[]).filter((m) => !m.sides.some((side) => side.playerIds.includes(playerId)));
             if (matches.length !== ((data.matches ?? []) as MatchSpec[]).length) update.matches = matches;
+            // The same for a best ball side.
+            const sides = ((data.teamSides ?? []) as TeamSide[]).filter((s) => !s.playerIds.includes(playerId));
+            if (sides.length !== ((data.teamSides ?? []) as TeamSide[]).length) update.teamSides = sides;
           }
           if (data.order !== order) update.order = order;
           if (Object.keys(update).length > 0) {

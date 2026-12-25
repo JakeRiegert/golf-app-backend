@@ -78,7 +78,7 @@ describe('createRound', () => {
       course: null,
       courseSource: null,
       formats: [{ formatId: 'strokePlay', config: {} }],
-      scoring: { handicapMode: 'net', maxScore: { mode: 'netDoubleBogey', value: null }, tiebreak: null },
+      scoring: { handicapMode: 'net', maxScore: { mode: 'netDoubleBogey', value: null }, tiebreak: 'hardestHoles' },
       skins: { enabled: false, participation: 'choose', unanswered: 'out', scoring: 'net', grossBreaksTie: false, carryOver: false },
     });
     const stored = (await roundDoc(tid, round.id))!;
