@@ -10,6 +10,7 @@ import { cleanStablefordConfig, stablefordStandings } from './stablefordRules';
 import { refreshTeamPointsSafely } from './teamPoints';
 import { bestBallConfigOf, buildBestBallRows, writeBestBall } from './bestBall';
 import { matchSettingsOf } from './matchRules';
+import { buildSideBoard, holesInPlayOf, sideFormatOf, writeSideBoard } from './sideBoard';
 import { refreshSkinsSafely, skinsSettingsOf } from './skins';
 import { PlayerLine, strokePlayStandings } from './strokePlay';
 import { refreshTournamentStandings } from './tournamentStandings';
@@ -77,14 +78,17 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
     tournamentRef.collection('players').get(),
     roundRef.collection('cards').get(),
   ]);
-  const docsRead = 1 + groups.size + picks.size + roster.size + cards.size;
-  usage.read(docsRead);
   const round = roundSnap.data();
+  // A one-ball round (scramble, alternate shot) keeps each side's score on a side card.
+  const sideFormat = sideFormatOf(round);
+  const sideCards = sideFormat ? await roundRef.collection('sideCards').get() : null;
+  const docsRead = 1 + groups.size + picks.size + roster.size + cards.size + (sideCards?.size ?? 0);
+  usage.read(docsRead);
   if (!round) return { written: false, skipped: 'noRound', rows: 0, docsRead };
 
   // The newest input seen: a run that saw less than what is stored must not overwrite it.
   let basisMs = roundSnap.updateTime?.toMillis() ?? 0;
-  for (const snap of [...groups.docs, ...picks.docs, ...roster.docs, ...cards.docs]) {
+  for (const snap of [...groups.docs, ...picks.docs, ...roster.docs, ...cards.docs, ...(sideCards?.docs ?? [])]) {
     basisMs = Math.max(basisMs, snap.updateTime.toMillis());
   }
 
@@ -180,8 +184,9 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
     formatId: STROKE_PLAY,
     version: STANDINGS_VERSION,
     // false when the numbers cannot be ranked yet (no course on the round).
-    ready: course !== null,
-    ...(course ? {} : { reason: 'noCourse' }),
+    // A one-ball round has no individual scores, so this board is never a leaderboard (and the tournament one skips the round).
+    ready: course !== null && !sideFormat,
+    ...(sideFormat ? { reason: 'sideFormat' } : course ? {} : { reason: 'noCourse' }),
     roundStatus: round.status,
     // A live or unreviewed round's leaderboard is provisional; only a finalized round's is final.
     provisional: round.status !== 'finalized',
@@ -258,6 +263,20 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
     });
     await writeBestBall(db, roundRef, { round, config: bestBallConfig, built, holesInPlay: holesInPlay.length, outstanding, basisMs }, usage);
   }
+  // Scramble and alternate shot: the side board, from the side cards (sideScores.ts).
+  if (sideFormat && course) {
+    const built = buildSideBoard({
+      round,
+      course,
+      format: sideFormat,
+      holesInPlay: holesInPlayOf(round),
+      groups: groups.docs.map((g) => ({ id: g.id, data: g.data() })),
+      picks: picksById,
+      roster: rosterById,
+      sideCards: new Map(sideCards!.docs.map((d) => [d.id, d.data()])),
+    });
+    await writeSideBoard(db, roundRef, { round, format: sideFormat, built, holesInPlay: holesInPlay.length, outstanding, basisMs }, usage);
+  }
   // The tournament leaderboard adds the rounds up, so it is rebuilt after every round rebuild (also when this one was
   // already up to date: an earlier run may have failed after writing the round but before the tournament).
   await refreshTournamentStandings(db, tournamentId, usage);
@@ -268,6 +287,6 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   // Team points read the stroke play and match results written above.
   await refreshTeamPointsSafely(db, tournamentId, roundId, usage);
   // An ended round gets its recap built (and rebuilt after every admin correction); it skips itself when up to date.
-  if (round.status === 'finalized') await refreshRoundRecapSafely(db, tournamentId, roundId, usage);
+  if (round.status === 'finalized' && !sideFormat) await refreshRoundRecapSafely(db, tournamentId, roundId, usage);
   return { written, ...(written ? {} : { skipped: 'upToDate' as const }), rows: rows.length, docsRead };
 }

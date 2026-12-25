@@ -1,6 +1,7 @@
 import { DocumentData, DocumentReference, FieldValue, Firestore, Query, Transaction } from 'firebase-admin/firestore';
 import * as logger from 'firebase-functions/logger';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { assertNoSideFormat } from './sideBoard';
 
 import { logActivity } from './activity';
 import { assertAdmin, isAdminOf, readActiveTournament, requireId, requireTournamentId } from './authz';
@@ -574,6 +575,7 @@ export async function setRoundSkins(
     if (round.status !== SCHEDULED) {
       throw new HttpsError('failed-precondition', 'Skins are fixed once a round starts, so they can no longer be changed');
     }
+    if (input.enabled) assertNoSideFormat(round, 'skins');
     const before = skinsSettingsOf(round);
     const beforeCents = num(configSnap.data()?.entryCents);
     const base = before.enabled ? before : { ...SKINS_OFF, scoring: (round.scoring?.handicapMode === 'gross' ? 'gross' : 'net') as 'net' | 'gross' };

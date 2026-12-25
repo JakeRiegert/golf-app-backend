@@ -378,6 +378,18 @@ describe('the score inbox (submissions) and official scores', () => {
     await assertSucceeds(setDoc(doc(as('mem'), ...subs('t1', id(data))), data));
   });
 
+  it('a side score may carry side: true and credits (a map), nothing else new', async () => {
+    const data = good('mem', { playerId: 'sideA', side: true, credits: { drive: 'mem', putt: 'mem' } });
+    await assertSucceeds(setDoc(doc(as('mem'), ...subs('t1', id(data))), data));
+    const plain = good('mem', { playerId: 'sideB', side: true });
+    await assertSucceeds(setDoc(doc(as('mem'), ...subs('t1', id(plain))), plain));
+    // credits without side, side that is not true, credits that is not a map
+    for (const bad of [{ credits: { drive: 'mem' } }, { side: false }, { side: 'yes' }, { side: true, credits: 'mem' }, { side: true, wins: 1 }]) {
+      const data2 = good('mem', { playerId: 'sideC', ...bad });
+      await assertFails(setDoc(doc(as('mem'), ...subs('t1', id(data2))), data2));
+    }
+  });
+
   it('is refused for a stranger, a signed-out user, and someone who is not on the roster', async () => {
     const data = good('stranger');
     await assertFails(setDoc(doc(as('stranger'), ...subs('t1', id(data))), data));

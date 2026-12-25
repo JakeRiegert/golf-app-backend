@@ -1,5 +1,6 @@
 import { DocumentData, DocumentReference, FieldValue, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { assertNoSideFormat } from './sideBoard';
 import * as logger from 'firebase-functions/logger';
 
 import { announce, logActivity } from './activity';
@@ -392,6 +393,7 @@ export async function setRoundTeamPoints(db: Firestore, uid: string, input: SetR
       if (input.source !== 'none' && input.source !== 'match' && input.source !== 'aggregate') throw new HttpsError('invalid-argument', "source must be 'none', 'match' or 'aggregate'");
       source = input.source;
     }
+    if (source !== 'none') assertNoSideFormat(round, 'team points');
     const aggregate = { ...before.aggregate };
     if (input.count !== undefined) {
       if (!Number.isInteger(input.count) || input.count < 1 || input.count > MAX_COUNT) throw new HttpsError('invalid-argument', `count must be a whole number from 1 to ${MAX_COUNT}`);

@@ -30,7 +30,9 @@ import {
 import { RoundSkins, SKINS_OFF, skinsSettingsOf } from './skins';
 import { refreshStablefordOverall } from './stablefordOverall';
 import { recomputeStandings } from './standings';
+import { sideFormatOf } from './sideBoard';
 import { teamSettingsOf } from './teamRules';
+import { matchSettingsOf } from './matchRules';
 import { refreshSkinsBoardSafely } from './skinsBoard';
 import { planForNewRound } from './skinsPlan';
 import { cleanDate } from './tournaments';
@@ -321,7 +323,7 @@ export async function updateRound(
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
 
   // Changing the formats or the scoring of a round that is being played moves its leaderboards, so they are rebuilt.
-  let rebuild: { stablefordOff: boolean; bestBallOff: boolean } | null = null;
+  let rebuild: { stablefordOff: boolean; bestBallOff: boolean; sideOff: boolean } | null = null;
   const view = await db.runTransaction(async (tx) => {
     rebuild = null;
     const tournament = await assertAdmin(tx, tournamentRef, uid, usage);
@@ -386,6 +388,24 @@ export async function updateRound(
       }
     }
 
+    // Scramble and alternate shot (one ball per side): no individual scores, so nothing that reads them can be on, and the
+    // choice cannot be switched once a score is in (the scores would be of the other kind).
+    const sideBefore = sideFormatOf(current);
+    const sideAfter = sideFormatOf({ formats });
+    const sideKindChanged = changed.includes('formats') && sideBefore?.formatId !== sideAfter?.formatId;
+    if (sideKindChanged && sideAfter) {
+      const blocked =
+        matchSettingsOf(current).enabled ? 'match play' : skinsSettingsOf(current).enabled ? 'skins' : current.hasGroupSkins === true ? 'group skins' : teamSettingsOf(current).source !== 'none' ? 'team points' : null;
+      if (blocked) {
+        throw new HttpsError('failed-precondition', `Scramble and alternate shot have one ball per side and no individual scores, so turn off this round's ${blocked} first.`);
+      }
+    }
+    if (sideKindChanged) {
+      const scored = await tx.get(roundRef.collection('scores').limit(1));
+      usage.read(scored.size);
+      if (!scored.empty) throw new HttpsError('failed-precondition', 'A score has been entered, so this round cannot switch to or from scramble or alternate shot');
+    }
+
     // Reads that decide whether the change is allowed, all before any write.
     if (changed.some((key) => (FROZEN_AFTER_FIRST_SCORE as readonly string[]).includes(key))) {
       const scores = await tx.get(roundRef.collection('scores').limit(1));
@@ -443,6 +463,7 @@ export async function updateRound(
       rebuild = {
         stablefordOff: changed.includes('formats') && !formats.some((f) => f.formatId === 'stableford'),
         bestBallOff: changed.includes('formats') && !formats.some((f) => f.formatId === 'bestBall'),
+        sideOff: changed.includes('formats') && sideAfter === null,
       };
     }
     for (const doc of staleTees) {
@@ -472,11 +493,12 @@ export async function updateRound(
     });
     return toView(roundId, { ...current, ...updates });
   });
-  const plan = rebuild as { stablefordOff: boolean; bestBallOff: boolean } | null;
+  const plan = rebuild as { stablefordOff: boolean; bestBallOff: boolean; sideOff: boolean } | null;
   if (plan) {
     try {
       if (plan.stablefordOff) await roundRef.collection('standings').doc('stableford').delete();
       if (plan.bestBallOff) await roundRef.collection('standings').doc('bestBall').delete();
+      if (plan.sideOff) await roundRef.collection('standings').doc('sideScore').delete();
       await recomputeStandings(db, tournamentId, roundId, usage);
       if (plan.stablefordOff) await refreshStablefordOverall(db, tournamentId, usage);
     } catch (error) {

@@ -68,6 +68,7 @@ export const ACTIVITY_TYPES = [
   'team_pot_tiebreak_set',
   'cup_dormant',
   'cup_decided',
+  'side_hole_story',
 ] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
@@ -124,6 +125,7 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   team_pot_tiebreak_set: 'essentials',
   cup_dormant: 'essentials',
   cup_decided: 'essentials',
+  side_hole_story: 'moments',
   skins_answer_voided: 'changes',
   skins_payment_received: 'changes',
   skins_payment_undone: 'changes',
@@ -171,6 +173,7 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   team_pot_changed: 'The organizer changed how the team pot pays (the split by place, or what a tie for first does).',
   cup_dormant: 'The team in front can no longer lose the cup, though a rival can still tie it.',
   cup_decided: 'The cup was won (or finished level).',
+  side_hole_story: 'A side made an eagle or better in a scramble: who hit the drive, the approach and the putt.',
   team_pot_tiebreak_set: 'The organizer named the winner of the tiebreaker for first place in the team pot.',
   round_team_points_changed: "Where a round's team points come from was changed (its matches, or the best scores of each team, or nothing).",
   skins_answer_voided: 'A score typed earlier arrived late, so a skins answer given after it no longer counts.',

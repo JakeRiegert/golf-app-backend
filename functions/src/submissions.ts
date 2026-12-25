@@ -8,6 +8,7 @@ import { planLateScoreNotice } from './roundEnd';
 import { planRoundStart } from './roundStart';
 import { ROUND_STATUS } from './rounds';
 import { planGroupSkinsLock } from './groupSkins';
+import { processSideSubmission, readSideFields } from './sideScores';
 import { planEarlierLock } from './skins';
 import { lockTimeFor } from './skinsRules';
 import {
@@ -47,6 +48,7 @@ export interface ProcessResult {
 }
 
 const FIELD_NAMES = ['playerId', 'hole', 'strokes', 'kind', 'groupId', 'enteredBy', 'clientTime'] as const;
+// A side's score (see sideScores.ts) adds two optional fields: side (true) and credits (whose shots were used).
 
 // The security rule only lets well-formed submissions in, but this function must not trust that: a malformed
 // one (written by an admin tool, or from before a rule change) is rejected rather than crashing the trigger.
@@ -95,6 +97,12 @@ export async function processSubmission(
       });
       usage.wrote();
       return { result: 'recorded', decision: { outcome: 'rejected' }, submissionToEntryMs: createdMs === null ? null : now - createdMs };
+    }
+
+    // A side's score (scramble, alternate shot): its own path, which also copies the score to each member's card.
+    if (raw.side === true) {
+      const sideFields = readSideFields(raw);
+      if (sideFields) return processSideSubmission(tx, tournamentRef, roundRef, submissionRef, scoreRef, submissionId, sideFields, createdMs, now, usage);
     }
 
     const cardRef = roundRef.collection('cards').doc(fields.playerId);

@@ -139,7 +139,7 @@ service cloud.firestore {
         match /submissions/{submissionId} {
           allow read: if signedIn() && (isAdmin(tid) || resource.data.get('enteredBy', null) == me());
           allow create: if signedIn() && isMember(tid)
-            && request.resource.data.keys().hasOnly(['playerId', 'hole', 'strokes', 'kind', 'groupId', 'enteredBy', 'clientTime'])
+            && request.resource.data.keys().hasOnly(['playerId', 'hole', 'strokes', 'kind', 'groupId', 'enteredBy', 'clientTime', 'side', 'credits'])
             && request.resource.data.keys().hasAll(['playerId', 'hole', 'strokes', 'kind', 'groupId', 'enteredBy', 'clientTime'])
             && request.resource.data.enteredBy == me()
             && request.resource.data.playerId is string
@@ -153,6 +153,9 @@ service cloud.firestore {
             && request.resource.data.kind in ['played', 'pickup']
             && request.resource.data.clientTime is int
             && request.resource.data.clientTime > 0
+            // A side's score (scramble, alternate shot): playerId is the side's id, credits say whose shots were used.
+            && (!('side' in request.resource.data) || request.resource.data.side == true)
+            && (!('credits' in request.resource.data) || ('side' in request.resource.data && request.resource.data.credits is map))
             && submissionId == request.resource.data.playerId + '_' + string(request.resource.data.hole)
                                + '_' + string(request.resource.data.clientTime);
           allow update, delete: if false;
@@ -170,6 +173,11 @@ service cloud.firestore {
         // spectators of a public tournament included. Nothing private is stored in them (no entry authors, no
         // dispute state), which is why spectators may read these and not the raw entries above.
         match /cards/{playerId} {
+          allow read: if canView(tid);
+          allow write: if false;
+        }
+        // A side's current score on each hole (scramble, alternate shot), same audience as the cards.
+        match /sideCards/{sideId} {
           allow read: if canView(tid);
           allow write: if false;
         }

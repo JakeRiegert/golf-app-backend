@@ -1,5 +1,6 @@
 import { FieldValue, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { assertNoSideFormat } from './sideBoard';
 
 import { announce, logActivity } from './activity';
 import { assertAdmin, isAdminOf, readActiveTournament, requireId, requireTournamentId } from './authz';
@@ -69,6 +70,7 @@ export async function setRoundMatch(db: Firestore, uid: string, input: SetRoundM
     if (round.status !== ROUND_STATUS.SCHEDULED && round.status !== ROUND_STATUS.LIVE) {
       throw new HttpsError('failed-precondition', `This round is ${round.status}, so its match play can no longer be changed`);
     }
+    if (input.enabled !== false) assertNoSideFormat(round, 'match play');
     const before = matchSettingsOf(round);
     const base = before.enabled ? before : { ...MATCH_OFF };
 

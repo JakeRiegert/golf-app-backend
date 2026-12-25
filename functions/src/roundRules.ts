@@ -12,6 +12,7 @@ import {
   MAX_TEES_LENGTH,
 } from './limits';
 import { cleanBestBallConfig } from './bestBallRules';
+import { cleanAlternateShotConfig, cleanScrambleConfig } from './sideScoreRules';
 import { cleanStablefordConfig } from './stablefordRules';
 
 // Pure validation and small helpers for rounds and their groups (docs/rounds-data-model.md, sections 2.1
@@ -371,7 +372,7 @@ export function cleanFormats(value: unknown): RoundFormat[] {
   if (!Array.isArray(value) || value.length === 0) return bad('formats must be a non-empty list');
   if (value.length > 10) bad('a round can run at most 10 formats');
   const seen = new Set<string>();
-  return value.map((raw: unknown, i: number): RoundFormat => {
+  const list = value.map((raw: unknown, i: number): RoundFormat => {
     if (!isPlainObject(raw)) return bad(`formats[${i}] must be an object`);
     onlyKeys(`formats[${i}]`, raw, ['formatId', 'config']);
     if (typeof raw.formatId !== 'string' || !(FORMAT_IDS as readonly string[]).includes(raw.formatId)) {
@@ -392,8 +393,30 @@ export function cleanFormats(value: unknown): RoundFormat[] {
       if (typeof cleaned === 'string') return bad(`formats[${i}].${cleaned}`);
       return { formatId: 'bestBall', config: cleaned as unknown as Record<string, unknown> };
     }
+    if (raw.formatId === 'scramble') {
+      const cleaned = cleanScrambleConfig(config);
+      if (typeof cleaned === 'string') return bad(`formats[${i}].${cleaned}`);
+      return { formatId: 'scramble', config: cleaned as unknown as Record<string, unknown> };
+    }
+    if (raw.formatId === 'alternateShot') {
+      const cleaned = cleanAlternateShotConfig(config);
+      if (typeof cleaned === 'string') return bad(`formats[${i}].${cleaned}`);
+      return { formatId: 'alternateShot', config: cleaned as unknown as Record<string, unknown> };
+    }
     return { formatId: raw.formatId as string, config: config as Record<string, unknown> };
   });
+  return checkFormatMix(list);
+}
+
+// One team format per round, and a one-ball format (scramble, alternate shot) is the whole round: there are no individual
+// scores to run stroke play, Stableford or best ball on.
+function checkFormatMix(list: RoundFormat[]): RoundFormat[] {
+  const teamFormats = list.filter((f) => f.formatId === 'bestBall' || f.formatId === 'scramble' || f.formatId === 'alternateShot');
+  if (teamFormats.length > 1) bad('a round plays one team format: best ball, scramble or alternate shot');
+  if (list.some((f) => f.formatId === 'scramble' || f.formatId === 'alternateShot') && list.length > 1) {
+    bad('a scramble or alternate shot round has one ball per side, so it cannot also run stroke play, Stableford or best ball');
+  }
+  return list;
 }
 
 export const DEFAULT_FORMATS: RoundFormat[] = [{ formatId: 'strokePlay', config: {} }];

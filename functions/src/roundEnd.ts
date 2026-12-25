@@ -14,6 +14,8 @@ import { strokesReceivedOn } from './holeStrokes';
 import { maxScoreFor, pickupValue, REJECTION_REASONS } from './scoreRules';
 import { groupSkinsImpact, readGroupGame } from './groupSkins';
 import { evaluateSkins, readSkinsData, skinsImpact, SkinsImpact, skinsSettingsOf } from './skins';
+import { sideStrokesOn } from './sideBoard';
+import { planSideCorrection } from './sideScores';
 import { recomputeStandings } from './standings';
 import { callable, UsageTracker } from './usage';
 
@@ -444,6 +446,61 @@ export async function correctScore(
 
     const par = round.course?.holes?.[(hole as number) - 1]?.par ?? null;
     if (kind === 'pickup' && round.scoring.maxScore.mode === 'none') throw new HttpsError('invalid-argument', REJECTION_REASONS.noPickups);
+    // Scramble and alternate shot: one score for the whole side, so a correction changes the side's score (and each member's card).
+    const side = await planSideCorrection(tx, tournamentRef, roundRef, round, playerId, usage);
+    if (side) {
+      const received = side.playing === null || !round.course ? 0 : sideStrokesOn(round, round.course, side.playing, hole as number);
+      const pickup = kind === 'pickup' ? pickupValue(round.scoring, par, received) : null;
+      if (pickup === null && (strokes as number) > maxScoreFor(round.scoring, par, received)) throw new HttpsError('invalid-argument', REJECTION_REASONS.overMax);
+      const recorded = pickup ?? (strokes as number);
+      const existing = side.sideHoles[String(hole)];
+      const previous = existing ? { strokes: existing.strokes, kind: existing.kind } : null;
+      if (existing && existing.strokes === recorded && existing.kind === kind) return { changed: false, strokes: recorded, previous };
+      const clientTime = Math.max(nowMs(), (existing?.clientTime ?? 0) + 1);
+      const id = `fix_${side.sideId}_${hole}_${clientTime}`;
+      const entry = { strokes: recorded, kind, clientTime, id };
+      tx.set(roundRef.collection('scores').doc(id), {
+        playerId: side.sideId,
+        side: true,
+        memberIds: side.memberIds,
+        hole,
+        strokes: recorded,
+        ...(recorded !== strokes ? { strokesEntered: strokes } : {}),
+        kind,
+        ...(existing?.credits ? { credits: existing.credits } : {}),
+        groupId: side.groupId,
+        enteredBy: uid,
+        clientTime,
+        status: 'correction',
+        correction: true,
+        reason,
+        previous,
+        submissionId: null,
+        at: FieldValue.serverTimestamp(),
+      });
+      const sideHoles = { ...side.sideHoles, [String(hole)]: { ...entry, ...(existing?.credits ? { credits: existing.credits } : {}) } };
+      tx.set(side.sideCardRef, { sideId: side.sideId, groupId: side.groupId, playerIds: side.memberIds, holes: sideHoles, thru: Object.keys(sideHoles).length, updatedAt: FieldValue.serverTimestamp() });
+      side.memberCards.forEach((card, i) => {
+        if (side.withdrawn[i]) return;
+        const memberHoles = { ...((card.data?.holes ?? {}) as Record<string, unknown>), [String(hole)]: entry };
+        tx.set(card.ref, { playerId: side.memberIds[i], holes: memberHoles, thru: Object.keys(memberHoles).length, updatedAt: FieldValue.serverTimestamp() });
+      });
+      usage.wrote(2 + side.memberCards.length);
+      const sideAmended = amendedFields(round);
+      if (Object.keys(sideAmended).length > 0) {
+        tx.update(roundRef, sideAmended);
+        usage.wrote();
+      }
+      logActivity(tx, tournamentRef, usage, {
+        type: ownScore ? 'own_score_corrected' : 'score_corrected',
+        actorId: uid,
+        level: 'all',
+        targetPlayerId: playerId,
+        changes: { [`hole${hole}`]: { from: previous ? previous.strokes : null, to: recorded } },
+        data: { roundId, number: round.number ?? null, hole, kind, previousKind: previous?.kind ?? null, reason, afterEnd: round.status === ENDED, sideId: side.sideId, ...(ownScore ? { flagged: true } : {}) },
+      });
+      return { changed: true, strokes: recorded, previous };
+    }
     // A net double bogey maximum depends on the handicap strokes this player gets on the hole.
     let received: number | null = 0;
     if (round.scoring.maxScore.mode === 'netDoubleBogey') {
@@ -669,39 +726,5 @@ export const cancelRoundCallable = callable<CancelRoundInput, CancelledRound>('c
   cancelRound(getDb(), uid, request.data ?? {}, usage),
 );
 
-// ---- the late-score notice (used by the score inbox) ---------------------------------------------------------
-
-// A score typed before the round ended but delivered after it is kept and flagged. The group is told, but one phone
-// that was offline for a whole round must not bury the feed under eighteen items, so the notices from one person
-// for one round share one event whose count and hole list grow.
-export async function planLateScoreNotice(
-  tx: Transaction,
-  tournamentRef: DocumentReference,
-  roundId: string,
-  enteredBy: string,
-  usage: UsageTracker,
-): Promise<{ apply: (playerId: string, hole: number) => void }> {
-  const ref = tournamentRef.collection('activity').doc(`late_${roundId}_${enteredBy}`);
-  const snap = await tx.get(ref);
-  usage.read();
-  return {
-    apply(playerId: string, hole: number) {
-      const entry = `${playerId}:${hole}`;
-      if (snap.exists) {
-        tx.update(ref, { 'data.count': FieldValue.increment(1), 'data.entries': FieldValue.arrayUnion(entry), at: FieldValue.serverTimestamp() });
-      } else {
-        tx.create(ref, {
-          type: 'late_score_added',
-          category: CATEGORY_OF_TYPE.late_score_added,
-          actorId: enteredBy,
-          targetPlayerId: null,
-          level: 'all',
-          changes: {},
-          data: { roundId, count: 1, entries: [entry] },
-          at: FieldValue.serverTimestamp(),
-        });
-      }
-      usage.wrote();
-    },
-  };
-}
+// The late-score notice (used by the score inbox) lives in lateScoreNotice.ts so the inbox modules need not import this one.
+export { planLateScoreNotice } from './lateScoreNotice';

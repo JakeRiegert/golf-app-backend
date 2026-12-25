@@ -1,6 +1,7 @@
 import { DocumentData, DocumentReference, FieldValue, Firestore, Transaction } from 'firebase-admin/firestore';
 import * as logger from 'firebase-functions/logger';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { assertNoSideFormat } from './sideBoard';
 
 import { logActivity } from './activity';
 import { isAdminOf, readActiveTournament, requireId, requireTournamentId } from './authz';
@@ -128,6 +129,7 @@ export async function setGroupSkins(db: Firestore, uid: string, input: SetGroupS
     const round = roundSnap.data();
     if (!round) throw new HttpsError('not-found', 'Round not found in this tournament');
     assertGroupOpen(round);
+    if (input.enabled) assertNoSideFormat(round, 'group skins');
     const group = await findGroup(tx, roundRef, wantedGroup, uid, usage);
     const member = group.playerIds.includes(uid);
     if (!member && !admin) throw new HttpsError('permission-denied', 'Only players in this group, or the organizer, can set up its skins');

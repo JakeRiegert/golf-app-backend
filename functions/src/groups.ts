@@ -10,6 +10,7 @@ import { refreshTeamPointsSafely } from './teamPoints';
 import { matchSettingsOf } from './matchRules';
 import { cleanGroups, GroupInput, MatchSpec, playRange, sameValue, TeamSide } from './roundRules';
 import { bestBallConfigOf } from './bestBall';
+import { sideFormatOf } from './sideBoard';
 import { recomputeStandings } from './standings';
 import { ROUND_STATUS } from './rounds';
 import { callable, UsageTracker } from './usage';
@@ -129,7 +130,10 @@ export async function setGroups(
         if (stillGrouped.has(id)) continue;
         const scored = await tx.get(roundRef.collection('scores').where('playerId', '==', id).limit(1));
         usage.read(scored.size);
-        if (!scored.empty) {
+        // A side's score is stored under the side, so a one-ball round looks at the player's own card instead.
+        const cardScored = sideFormatOf(round) ? Object.keys(((await tx.get(roundRef.collection('cards').doc(id))).data()?.holes ?? {}) as object).length > 0 : false;
+        usage.read();
+        if (!scored.empty || cardScored) {
           throw new HttpsError(
             'failed-precondition',
             'A player who already has scores in this round cannot be taken out of its groups. Move them to another group instead.',
@@ -233,6 +237,23 @@ export async function setGroups(
     if (writes.length === 0 && removed.length === 0) return { groups: views };
     changedGroups = true;
 
+    // One-ball rounds: an alternate shot side is two partners, and a side that has a score keeps its players.
+    const oneBall = sideFormatOf(round);
+    if (oneBall) {
+      for (const write of writes) {
+        const sides = (write.data.teamSides ?? []) as TeamSide[];
+        if (oneBall.formatId === 'alternateShot' && sides.some((side) => side.playerIds.length !== 2)) {
+          throw new HttpsError('failed-precondition', 'In alternate shot a side is two partners.');
+        }
+        if (write.isNew) continue;
+        const prior = existing.docs.find((d) => d.id === write.ref.id)?.data();
+        if (sameValue((prior?.teamSides ?? []) as TeamSide[], sides)) continue;
+        const scored = await tx.get(roundRef.collection('sideCards').where('groupId', '==', write.ref.id).limit(1));
+        usage.read(scored.size);
+        if (!scored.empty) throw new HttpsError('failed-precondition', 'This group has already scored as sides, so its sides can no longer be changed.');
+      }
+    }
+
     for (const write of writes) {
       if (write.isNew) tx.create(write.ref, write.data);
       else tx.update(write.ref, write.data);
@@ -242,7 +263,7 @@ export async function setGroups(
     // The match board of a round under way is rebuilt below. Touching the round moves its time forward even when the only
     // change is a removed group, which would otherwise leave nothing newer than the board.
     boardStale = round.status === ROUND_STATUS.LIVE && matchSettingsOf(round).enabled;
-    sidesStale = round.status === ROUND_STATUS.LIVE && bestBallConfigOf(round) !== null;
+    sidesStale = round.status === ROUND_STATUS.LIVE && (bestBallConfigOf(round) !== null || sideFormatOf(round) !== null);
     if (boardStale || sidesStale) {
       tx.update(roundRef, { updatedAt: FieldValue.serverTimestamp() });
       usage.wrote();
