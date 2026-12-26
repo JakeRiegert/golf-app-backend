@@ -3,7 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 
 import { BestBallRow, bestBallStandings, SideLine } from './bestBallRules';
 import { allocateStrokes, buildHoleTable, playingHandicap, resolveTee, strokeIndexForTable } from './golfRules';
-import { Course, parForTable, playRange, TeamSide } from './roundRules';
+import { Course, MatchSpec, parForTable, playRange, TeamSide } from './roundRules';
 import {
   ALTERNATE_SHOT,
   AlternateShotConfig,
@@ -109,6 +109,9 @@ export function sidePlayingHandicap(
 function sideTable(round: DocumentData, course: Course) {
   return resolveTee(course, null, round.defaultTeeId ?? null).table;
 }
+
+// The table a one-ball round's sides play (their stroke index comes from it).
+export const sideStrokesTableOf = sideTable;
 
 // Strokes the side receives on one hole.
 export function sideStrokesOn(round: DocumentData, course: Course, playing: number, hole: number): number {
@@ -252,8 +255,22 @@ export async function writeSideBoard(
   });
 }
 
-// Match play, skins, group skins and tournament team points all read individual scores; a one-ball round has none
-// (match play on sides is step 3 of the team formats, team points from side boards step 4).
+// The matches of a group. On a one-ball round (scramble, alternate shot) a match is two sides facing each other, so the
+// matches follow the group's sides, paired in the order they are listed (side 1 v side 2, side 3 v side 4); a side
+// with no opponent, or an opponent of a different size, has no match. Any other round keeps the matches set on the group.
+export function matchesOfGroup(round: DocumentData | undefined, group: DocumentData): MatchSpec[] {
+  if (!sideFormatOf(round)) return ((group.matches ?? []) as MatchSpec[]).filter((m) => typeof m.id === 'string');
+  const sides = ((group.teamSides ?? []) as TeamSide[]).filter((s) => typeof s.id === 'string' && Array.isArray(s.playerIds));
+  const out: MatchSpec[] = [];
+  for (let i = 0; i + 1 < sides.length; i += 2) {
+    if (sides[i].playerIds.length !== sides[i + 1].playerIds.length) continue;
+    out.push({ id: `${sides[i].id}_${sides[i + 1].id}`, sides: [{ playerIds: sides[i].playerIds }, { playerIds: sides[i + 1].playerIds }] });
+  }
+  return out;
+}
+
+// Skins, group skins and tournament team points from the best scores all read individual scores; a one-ball round has
+// none (team points from side boards are step 4 of the team formats). Match play and the team points of its matches work.
 export function assertNoSideFormat(round: DocumentData, what: string): void {
   if (sideFormatOf(round)) {
     throw new HttpsError(

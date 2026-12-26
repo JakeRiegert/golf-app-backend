@@ -395,7 +395,7 @@ export async function updateRound(
     const sideKindChanged = changed.includes('formats') && sideBefore?.formatId !== sideAfter?.formatId;
     if (sideKindChanged && sideAfter) {
       const blocked =
-        matchSettingsOf(current).enabled ? 'match play' : skinsSettingsOf(current).enabled ? 'skins' : current.hasGroupSkins === true ? 'group skins' : teamSettingsOf(current).source !== 'none' ? 'team points' : null;
+        skinsSettingsOf(current).enabled ? 'skins' : current.hasGroupSkins === true ? 'group skins' : teamSettingsOf(current).source === 'aggregate' ? 'team points' : null;
       if (blocked) {
         throw new HttpsError('failed-precondition', `Scramble and alternate shot have one ball per side and no individual scores, so turn off this round's ${blocked} first.`);
       }

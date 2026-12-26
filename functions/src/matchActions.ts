@@ -1,6 +1,6 @@
 import { FieldValue, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { assertNoSideFormat } from './sideBoard';
+import { matchesOfGroup } from './sideBoard';
 
 import { announce, logActivity } from './activity';
 import { assertAdmin, isAdminOf, readActiveTournament, requireId, requireTournamentId } from './authz';
@@ -70,7 +70,6 @@ export async function setRoundMatch(db: Firestore, uid: string, input: SetRoundM
     if (round.status !== ROUND_STATUS.SCHEDULED && round.status !== ROUND_STATUS.LIVE) {
       throw new HttpsError('failed-precondition', `This round is ${round.status}, so its match play can no longer be changed`);
     }
-    if (input.enabled !== false) assertNoSideFormat(round, 'match play');
     const before = matchSettingsOf(round);
     const base = before.enabled ? before : { ...MATCH_OFF };
 
@@ -189,7 +188,7 @@ async function setConcession(db: Firestore, uid: string, input: ConcessionInput,
     } else if (round.status !== ROUND_STATUS.LIVE) {
       throw new HttpsError('failed-precondition', `This round is ${round.status}, so a hole cannot be conceded`);
     }
-    const match = ((group.matches ?? []) as { id: string; sides: { playerIds: string[] }[] }[]).find((m) => m.id === matchId);
+    const match = matchesOfGroup(round, group).find((m) => m.id === matchId);
     if (!match) throw new HttpsError('not-found', 'That match is not in this group');
     const range = playRange(round.firstHole, round.holesPlanned);
     if (!Number.isInteger(hole) || (hole as number) < range.first || (hole as number) > range.last || ((round.skippedHoles ?? []) as number[]).includes(hole as number)) {

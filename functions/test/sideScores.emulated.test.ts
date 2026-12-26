@@ -82,12 +82,13 @@ describe('the round setting', () => {
     await expect(updateRound(db, 'org', { ...base(c), formats: [{ formatId: 'strokePlay' }, { formatId: 'scramble' }] } as never, u())).rejects.toThrow(/one ball per side/);
     await expect(updateRound(db, 'org', { ...base(c), formats: [{ formatId: 'scramble' }, { formatId: 'bestBall' }] } as never, u())).rejects.toThrow(/one team format/);
     await expect(updateRound(db, 'org', { ...base(c), formats: [{ formatId: 'scramble', config: { minDrives: 99 } }] } as never, u())).rejects.toThrow(/minDrives/);
-    await setRoundMatch(db, 'org', { ...base(c), enabled: true } as never, u());
-    await expect(updateRound(db, 'org', { ...base(c), formats: scramble } as never, u())).rejects.toThrow(/turn off this round's match play/);
-    await setRoundMatch(db, 'org', { ...base(c), enabled: false } as never, u());
+    // Skins and group skins read individual scores, so they cannot sit beside it; match play works on the sides.
+    await db.collection('tournaments').doc(c.tid).collection('rounds').doc(c.rid).update({ hasGroupSkins: true });
+    await expect(updateRound(db, 'org', { ...base(c), formats: scramble } as never, u())).rejects.toThrow(/turn off this round's group skins/);
+    await db.collection('tournaments').doc(c.tid).collection('rounds').doc(c.rid).update({ hasGroupSkins: false });
     const view = await updateRound(db, 'org', { ...base(c), formats: scramble } as never, u());
     expect(view.formats).toEqual([{ formatId: 'scramble', config: expect.objectContaining({ minDrives: 2, credits: true }) }]);
-    await expect(setRoundMatch(db, 'org', { ...base(c), enabled: true } as never, u())).rejects.toThrow(/not available/);
+    await expect(setRoundMatch(db, 'org', { ...base(c), enabled: true } as never, u())).resolves.toMatchObject({ enabled: true });
   }, 120000);
 
   it('alternate shot sides are two partners', async () => {

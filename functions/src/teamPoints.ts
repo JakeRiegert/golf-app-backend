@@ -1,6 +1,6 @@
 import { DocumentData, DocumentReference, FieldValue, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { assertNoSideFormat } from './sideBoard';
+import { assertNoSideFormat, matchesOfGroup } from './sideBoard';
 import * as logger from 'firebase-functions/logger';
 
 import { announce, logActivity } from './activity';
@@ -187,7 +187,7 @@ async function buildRound(
     }
     const inputs: MatchIn[] = [];
     for (const g of groups.docs) {
-      for (const m of (g.data().matches ?? []) as { id?: string; sides: MatchIn['sides'] }[]) {
+      for (const m of matchesOfGroup(round, g.data()) as { id?: string | null; sides: MatchIn['sides'] }[]) {
         if (typeof m.id !== 'string') continue;
         inputs.push({ groupId: g.id, matchId: m.id, sides: m.sides, segments: fromDoc.get(m.id)?.segments ?? null, holeResults: fromDoc.get(m.id)?.holeResults });
       }
@@ -405,7 +405,7 @@ export async function setRoundTeamPoints(db: Firestore, uid: string, input: SetR
       if (input.source !== 'none' && input.source !== 'match' && input.source !== 'aggregate') throw new HttpsError('invalid-argument', "source must be 'none', 'match' or 'aggregate'");
       source = input.source;
     }
-    if (source !== 'none') assertNoSideFormat(round, 'team points');
+    if (source === 'aggregate') assertNoSideFormat(round, 'team points from the best scores');
     const aggregate = { ...before.aggregate };
     if (input.count !== undefined) {
       if (!Number.isInteger(input.count) || input.count < 1 || input.count > MAX_COUNT) throw new HttpsError('invalid-argument', `count must be a whole number from 1 to ${MAX_COUNT}`);

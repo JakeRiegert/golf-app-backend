@@ -14,6 +14,7 @@ import {
 } from './matchRules';
 import { Course, MatchSpec, parForTable, playRange, RatingTable, Side } from './roundRules';
 import { matchMoney } from './matchMoneyRules';
+import { holesInPlayOf, indexFor, matchesOfGroup, SideMemberInfo, sideCardHoles, sideFormatOf, sidePlayingHandicap, sideStrokesTableOf } from './sideBoard';
 import { refreshSkinsBoardSafely } from './skinsBoard';
 import { UsageTracker } from './usage';
 
@@ -50,6 +51,8 @@ export interface MatchData {
   picks: Map<string, DocumentData>;
   roster: Map<string, DocumentData>;
   cards: Map<string, DocumentData>;
+  // A one-ball round (scramble, alternate shot) keeps each side's score on a side card instead.
+  sideCards: Map<string, DocumentData>;
   // matchId -> hole -> the side that conceded it.
   concessions: Map<string, Map<number, SideIndex>>;
   basisMs: number;
@@ -72,11 +75,12 @@ export async function readMatchData(
     query(roundRef.collection('cards')),
     query(roundRef.collection('concessions')),
   ]);
-  usage.read(1 + groups.size + picks.size + roster.size + cards.size + concessions.size);
   const round = roundSnap.data();
+  const sideCards = round && sideFormatOf(round) ? await query(roundRef.collection('sideCards')) : null;
+  usage.read(1 + groups.size + picks.size + roster.size + cards.size + concessions.size + (sideCards?.size ?? 0));
   if (!round) return null;
   let basisMs = roundSnap.updateTime?.toMillis() ?? 0;
-  for (const snap of [...groups.docs, ...picks.docs, ...roster.docs, ...cards.docs, ...concessions.docs]) {
+  for (const snap of [...groups.docs, ...picks.docs, ...roster.docs, ...cards.docs, ...concessions.docs, ...(sideCards?.docs ?? [])]) {
     basisMs = Math.max(basisMs, snap.updateTime.toMillis());
   }
   const byMatch = new Map<string, Map<number, SideIndex>>();
@@ -95,12 +99,13 @@ export async function readMatchData(
         order: num(g.data().order) ?? 0,
         teeHole: num(g.data().teeHole) ?? num(round.firstHole) ?? 1,
         playerIds: (g.data().playerIds ?? []) as string[],
-        matches: ((g.data().matches ?? []) as MatchSpec[]).filter((m) => typeof m.id === 'string'),
+        matches: matchesOfGroup(round, g.data()),
       }))
       .sort((a, b) => a.order - b.order),
     picks: new Map(picks.docs.map((d) => [d.id, d.data()])),
     roster: new Map(roster.docs.map((d) => [d.id, d.data()])),
     cards: new Map(cards.docs.map((d) => [d.id, d.data()])),
+    sideCards: new Map((sideCards?.docs ?? []).map((d) => [d.id, d.data()])),
     concessions: byMatch,
     basisMs,
   };
@@ -157,6 +162,74 @@ export function evaluateRoundMatches(data: MatchData, opts: { ended?: boolean } 
     }
     return known;
   };
+
+  // A one-ball round: each side is one "player" with the side's own handicap and the side card's holes. The side's
+  // handicap already carries the format's shares (scramble 35/15, alternate shot 50%), and the engine then plays the
+  // higher side off the difference, the USGA 2024 way for one-ball matches.
+  const oneBall = sideFormatOf(round);
+  if (oneBall && course) {
+    const out: EvaluatedMatch[] = [];
+    const sideTable = sideStrokesTableOf(round, course);
+    for (const group of data.groups) {
+      for (const match of group.matches) {
+        const base = { groupId: group.id, groupOrder: group.order, teeHole: group.teeHole, matchId: match.id as string, sides: match.sides };
+        const sideIds = (match.id as string).split('_');
+        const handicap = (playerIds: string[]) =>
+          sidePlayingHandicap(
+            round,
+            course,
+            oneBall,
+            playerIds.map((playerId): SideMemberInfo => ({ playerId, index: indexFor(round, playerId, data.roster.get(playerId)?.handicap), pick: (data.picks.get(playerId) as SideMemberInfo['pick']) ?? null })),
+            holesInPlay,
+          ).playing;
+        const players = new Map<string, MatchPlayer>(
+          match.sides.map((side, i) => [
+            sideIds[i],
+            {
+              id: sideIds[i],
+              playing: handicap(side.playerIds),
+              scores: new Map([...sideCardHoles(data.sideCards.get(sideIds[i]))].map(([hole, s]) => [hole, { strokes: s.strokes, kind: s.kind }])),
+              // The match waits for the side unless every one of its players has withdrawn or been marked incomplete.
+              active: side.playerIds.some((id) => data.roster.get(id)?.withdrawn !== true && incomplete[id] === undefined),
+            },
+          ]),
+        );
+        const decided: Partial<Record<SegmentKey, Decision>> = {};
+        for (const part of ['front', 'back', 'total'] as const) {
+          const value = decisions[decisionKey(base.matchId, part)]?.decision;
+          if (value === 'leader' || value === 'halve' || value === 'drop') decided[part] = value;
+        }
+        const scratch = new Set<string>();
+        for (const side of match.sides) {
+          for (const id of side.playerIds) {
+            const own: SideMemberInfo = { playerId: id, index: indexFor(round, id, data.roster.get(id)?.handicap), pick: (data.picks.get(id) as SideMemberInfo['pick']) ?? null };
+            if (own.index === null) scratch.add(id);
+          }
+        }
+        const raw = evaluateMatch({
+            sides: [[sideIds[0]], [sideIds[1]]],
+            players,
+            holesInPlay,
+            strokeIndex: new Map(holesInPlay.map((h) => [h, strokeIndexForTable(course, h, sideTable) ?? h])),
+            holesPlanned: round.holesPlanned,
+            teeHole: group.teeHole,
+            settings,
+            concessions: data.concessions.get(base.matchId) ?? new Map(),
+            ended,
+            decisions: decided,
+          });
+        // One ball per side: nobody's own ball counted, and the strokes belong to the side (shown for each of its players).
+        const strokes: Record<string, number> = {};
+        match.sides.forEach((side, i) => side.playerIds.forEach((id) => (strokes[id] = raw.strokes[sideIds[i]] ?? 0)));
+        out.push({
+          ...base,
+          blocked: null,
+          result: { ...raw, strokes, handicapMissing: settings.scoring === 'net' ? [...scratch].sort() : [], holes: raw.holes.map((h) => ({ ...h, counted: [null, null] as [string | null, string | null] })) },
+        });
+      }
+    }
+    return out;
+  }
 
   const out: EvaluatedMatch[] = [];
   for (const group of data.groups) {
