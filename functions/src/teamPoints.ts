@@ -248,7 +248,19 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
   usage.read();
   if (!tournament) return;
   if (tournament.teamCompetition?.enabled !== true) {
-    await standingsRef.set({ version: TEAM_VERSION, enabled: false, teams: [], rounds: [], provisional: true, tied: false, updatedAt: FieldValue.serverTimestamp() });
+    // What was already announced is kept, so turning the competition back on does not announce the same cup again.
+    const before = (await standingsRef.get()).data();
+    usage.read();
+    await standingsRef.set({
+      version: TEAM_VERSION,
+      enabled: false,
+      teams: [],
+      rounds: [],
+      provisional: true,
+      tied: false,
+      ...(before?.cup ? { cup: before.cup } : {}),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
     usage.wrote();
     await refreshTeamPotSafely(db, tournamentId, usage);
     return;

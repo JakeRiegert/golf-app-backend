@@ -129,6 +129,21 @@ describe('the cup announcements', () => {
     expect((await tourDoc(c)).cup).toMatchObject({ state: 'tied' });
   }, 120000);
 
+  it('turning the competition off and on again does not announce the same cup a second time', async () => {
+    const c = await setup();
+    await startRound(db, 'org', base(c), u());
+    for (let h = 1; h <= 10; h++) {
+      await score(c, 'p1', h, 3);
+      await score(c, 'p2', h, 4);
+    }
+    expect(await feed(c, 'cup_dormant')).toHaveLength(1);
+    await setTeamCompetition(db, 'org', { tournamentId: c.tid, enabled: false }, u());
+    await setTeamCompetition(db, 'org', { tournamentId: c.tid, enabled: true }, u());
+    expect(await feed(c, 'cup_dormant')).toHaveLength(1);
+    expect(await feed(c, 'cup_decided')).toHaveLength(0);
+    expect((await tourDoc(c)).cup).toMatchObject({ state: 'dormant', leaderTeamId: c.A });
+  }, 120000);
+
   it('stays quiet when a round still to play has no figures, and when the competition is off', async () => {
     const c = await setup();
     await setTeamCompetition(db, 'org', { tournamentId: c.tid, enabled: false }, u());
