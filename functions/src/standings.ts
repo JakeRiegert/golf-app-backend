@@ -65,7 +65,15 @@ export function cardScores(card: DocumentData | undefined): Map<number, CardHole
   return out;
 }
 
-export async function recomputeStandings(db: Firestore, tournamentId: string, roundId: string, usage: UsageTracker): Promise<RecomputeResult> {
+// `leaderboardOnly` stops after the leaderboards (round and tournament): used when a round starts, so the playing handicaps
+// exist before the first score without building the games (skins, match play, team points) any earlier than they were.
+export async function recomputeStandings(
+  db: Firestore,
+  tournamentId: string,
+  roundId: string,
+  usage: UsageTracker,
+  options: { leaderboardOnly?: boolean } = {},
+): Promise<RecomputeResult> {
   usage.forTournament(tournamentId);
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const roundRef = tournamentRef.collection('rounds').doc(roundId);
@@ -281,6 +289,7 @@ export async function recomputeStandings(db: Firestore, tournamentId: string, ro
   // already up to date: an earlier run may have failed after writing the round but before the tournament).
   await refreshTournamentStandings(db, tournamentId, usage);
   if (stablefordFormat) await refreshStablefordOverall(db, tournamentId, usage);
+  if (options.leaderboardOnly) return { written, ...(written ? {} : { skipped: 'upToDate' as const }), rows: rows.length, docsRead };
   if (skinsSettingsOf(round).enabled) await refreshSkinsSafely(db, tournamentId, roundId, usage);
   if (round.hasGroupSkins === true) await refreshGroupSkinsSafely(db, tournamentId, roundId, usage);
   if (matchSettingsOf(round).enabled) await refreshMatchSafely(db, tournamentId, roundId, usage);

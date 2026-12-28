@@ -1,3 +1,4 @@
+import * as logger from 'firebase-functions/logger';
 import { DocumentData, DocumentReference, FieldValue, Firestore, Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 
@@ -7,6 +8,7 @@ import { getDb } from './firestore';
 import { ROUND_STATUS } from './rounds';
 import { planSkinsStart } from './skins';
 import { refreshSkinsBoardSafely } from './skinsBoard';
+import { recomputeStandings } from './standings';
 import { refreshTeamPointsSafely } from './teamPoints';
 import { callable, UsageTracker } from './usage';
 
@@ -126,6 +128,15 @@ export async function startRound(db: Firestore, uid: string, input: StartRoundIn
   // The money board lists each round with its status, so a round that goes live needs the board to say so now, not at the first score.
   if (hasSkins && !started.alreadyLive) await refreshSkinsBoardSafely(db, tournamentId, usage);
   if (!started.alreadyLive) await refreshTeamPointsSafely(db, tournamentId, roundId, usage);
+  // Build the leaderboard document now, so the playing handicaps (which round mode uses to suggest each score) exist
+  // before the first score. It is derived data: a failure here must not undo the start; the first score rebuilds it.
+  if (!started.alreadyLive) {
+    try {
+      await recomputeStandings(db, tournamentId, roundId, usage, { leaderboardOnly: true });
+    } catch (error) {
+      logger.error('standings_failed_at_start', { event: 'standings_failed_at_start', tournamentId, roundId, error: String(error) });
+    }
+  }
   return started;
 }
 
