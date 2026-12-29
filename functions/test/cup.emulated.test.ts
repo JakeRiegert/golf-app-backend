@@ -107,6 +107,8 @@ describe('the cup announcements', () => {
     expect(decided[0].data.sealed[0]).toMatchObject({ playerId: 'p3', winnerIds: ['p3'], loserIds: ['p4'] });
     expect(decided[0].data.standings.map((s: { name: string; points: number }) => [s.name, s.points]).sort()).toEqual([['Aces', 2], ['Birdies', 0]]);
     expect((await tourDoc(c)).cup).toMatchObject({ state: 'won', leaderTeamId: c.A });
+    expect((await tourDoc(c)).pool).toBe(2);
+    expect((await tourDoc(c)).rounds[0]).toMatchObject({ pool: 2, totals: expect.any(Object) });
     expect(await feed(c, 'cup_dormant')).toHaveLength(1);
   }, 120000);
 

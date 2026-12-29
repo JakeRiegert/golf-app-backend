@@ -19,9 +19,11 @@ import {
   MAX_PLACES,
   validPlaces,
   aggregatePoints,
+  aggregateRoundPool,
   aggregateRound,
   AggregateRow,
   MatchIn,
+  matchRoundPool,
   matchTeamLines,
   partValues,
   RoundTeamTotals,
@@ -44,7 +46,7 @@ import { callable, UsageTracker } from './usage';
 // A player's team is the one they had when the round started (round.teamsAtStart); before that, the roster's.
 
 export const TEAM_STANDINGS = 'teams';
-export const TEAM_VERSION = 1;
+export const TEAM_VERSION = 2;
 const MAX_COUNT = 20;
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -195,6 +197,7 @@ async function buildRound(
     const lines = matchTeamLines(inputs, teamOf, partValues(round.holesPlanned, match.pointsMode, match.values));
     Object.assign(totals, sumMatchLines(lines, teamIds));
     doc.matches = lines;
+    doc.pool = matchRoundPool(lines);
     const inMatches: Record<string, number> = Object.fromEntries(teamIds.map((id) => [id, 0]));
     for (const m of inputs) {
       for (const side of m.sides) for (const id of side.playerIds) if (teamOf(id) !== null) inMatches[teamOf(id) as string] += 1;
@@ -215,6 +218,7 @@ async function buildRound(
     }));
     const result = aggregateRound(rows, teamIds, agg.count, stableford);
     const split = aggregatePoints(result, agg.places);
+    doc.pool = aggregateRoundPool(agg.places, teamIds.length, ended, split);
     for (const id of teamIds) {
       totals[id] = { points: ended ? split[id] : 0, projected: split[id], remaining: ended ? 0 : agg.places[0] };
     }
@@ -268,7 +272,7 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
   const { teams } = await readTeams(tournamentRef, usage);
   const rounds = await tournamentRef.collection('rounds').get();
   usage.read(rounds.size);
-  const roundInfo: { roundId: string; number: number | null; name: string | null; status: string; source: string }[] = [];
+  const roundInfo: { roundId: string; number: number | null; name: string | null; status: string; source: string; pool: number | null; totals: Record<string, TeamPointsTotals> | null }[] = [];
   const totals: RoundTeamTotals[] = [];
   // Every part settled so far, to see which ones a refresh has just settled; and whether a round still to play has no figures yet.
   const settledNow = new Map<string, SettledPart & { roundId: string; number: number | null; matchId: string }>();
@@ -279,14 +283,22 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
     if (source === 'none' || data.status === ROUND_STATUS.CANCELLED) continue;
     const snap = await r.ref.collection('standings').doc(TEAM_STANDINGS).get();
     usage.read();
-    roundInfo.push({ roundId: r.id, number: num(data.number), name: (data.name as string | null) ?? null, status: data.status as string, source });
+    const info = { roundId: r.id, number: num(data.number), name: (data.name as string | null) ?? null, status: data.status as string, source, pool: null as number | null, totals: null as Record<string, TeamPointsTotals> | null };
+    roundInfo.push(info);
     if (snap.exists) {
-      totals.push({ roundId: r.id, status: data.status as string, totals: (snap.data()?.totals ?? {}) as Record<string, TeamPointsTotals> });
+      const roundTotals = (snap.data()?.totals ?? {}) as Record<string, TeamPointsTotals>;
+      totals.push({ roundId: r.id, status: data.status as string, totals: roundTotals });
+      info.totals = roundTotals;
+      // A round from before pools were recorded: once it has ended everything is settled, so the pool is what was handed out.
+      const stored = num(snap.data()?.pool);
+      info.pool = stored ?? (data.status === ROUND_STATUS.FINALIZED ? Object.values(roundTotals).reduce((a, t) => a + t.points, 0) : null);
       for (const line of (snap.data()?.matches ?? []) as { matchId: string; settled?: SettledPart[] }[]) {
         for (const part of line.settled ?? []) settledNow.set(`${r.id}/${line.matchId}/${part.key}`, { ...part, roundId: r.id, number: num(data.number), matchId: line.matchId });
       }
     } else if (data.status !== ROUND_STATUS.FINALIZED) {
       unknownRound = true;
+    } else {
+      info.pool = 0;
     }
   }
   roundInfo.sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
@@ -323,6 +335,8 @@ export async function refreshTournamentTeams(db: Firestore, tournamentId: string
       tied,
       teams: lines.map((l) => ({ ...l, name: byId.get(l.teamId)?.name ?? l.teamId, color: byId.get(l.teamId)?.color ?? null })),
       rounds: roundInfo,
+      // Every point the cup can hand out, settled and to play; null while a round's figures are not there yet.
+      pool: roundInfo.every((r) => r.pool !== null) ? roundInfo.reduce((a, r) => a + (r.pool as number), 0) : null,
       cup: { state: cup.state, leaderTeamId: cup.leaderTeamId, announced, settledKeys: [...settledNow.keys()].sort(), banner: cup.state === 'open' ? null : banner },
       updatedAt: FieldValue.serverTimestamp(),
     });

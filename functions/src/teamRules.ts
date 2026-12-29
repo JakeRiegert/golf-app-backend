@@ -174,6 +174,16 @@ export function matchTeamLines(matches: MatchIn[], teamOf: (id: string) => strin
   });
 }
 
+// The most points a round of matches can hand out: what is settled plus what is still to play. A match that cannot count adds nothing.
+export function matchRoundPool(lines: TeamMatchLine[]): number {
+  return lines.reduce((sum, l) => (l.teams ? sum + l.points[0] + l.points[1] + l.unsettled : sum), 0);
+}
+
+// The most points a round counted by score can hand out: the places that can be paid to these teams (what was paid once it has ended).
+export function aggregateRoundPool(places: number[], teamCount: number, ended: boolean, split: Record<string, number>): number {
+  return ended ? Object.values(split).reduce((a, b) => a + b, 0) : places.slice(0, teamCount).reduce((a, b) => a + b, 0);
+}
+
 export interface TeamPointsTotals {
   points: number;
   projected: number;

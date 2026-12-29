@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cupAnnouncements, cupState, matchTeamLines, MatchIn } from '../src/teamRules';
+import { aggregateRoundPool, cupAnnouncements, cupState, matchRoundPool, matchTeamLines, MatchIn } from '../src/teamRules';
 
 const t = (teamId: string, points: number, remaining: number) => ({ teamId, points, remaining });
 
@@ -100,5 +100,21 @@ describe('the part that sealed a match', () => {
     expect(line.settled).toEqual([{ key: 'total', winnerSide: null, winnerTeamId: null, margin: null, hole: null, playerId: null, winnerIds: [], loserIds: [] }]);
     const [open] = matchTeamLines([match({ segments: [{ key: 'total', value: 1, state: 'inProgress', leader: 0, thru: 5, points: null }] })], teamOf, [1]);
     expect(open.settled).toEqual([]);
+  });
+});
+
+describe('the points a round can hand out', () => {
+  const line = (points: [number, number], unsettled: number, counts = true) =>
+    ({ groupId: 'g', matchId: 'm', teams: counts ? (['a', 'b'] as [string, string]) : null, problem: null, points, projected: points, unsettled, settled: [] }) as const;
+
+  it('adds settled and still-to-play points of the matches that count', () => {
+    expect(matchRoundPool([line([1, 0], 0), line([0.5, 0.5], 0), line([0, 0], 1), line([0, 0], 2, false)] as never)).toBe(3);
+  });
+
+  it('is what the places pay while a round is on, and what was paid once it has ended', () => {
+    expect(aggregateRoundPool([3, 1], 2, false, {})).toBe(4);
+    expect(aggregateRoundPool([3, 1, 1], 2, false, {})).toBe(4);
+    expect(aggregateRoundPool([3, 1], 2, true, { a: 2, b: 2 })).toBe(4);
+    expect(aggregateRoundPool([2], 3, false, {})).toBe(2);
   });
 });
