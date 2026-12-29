@@ -105,6 +105,7 @@ describe('the best ball board', () => {
     let d = await board(c);
     expect(d?.config).toEqual({ count: 1, allowancePercent: 85 });
     expect(d?.scratch).toEqual(['p1', 'p2', 'p3', 'p4']);
+    expect(d?.playing).toEqual({ p1: 0, p2: 0, p3: 0, p4: 0 });
     const row = (ids: string[]) => (d!.rows as { playerIds: string[]; thru: number; gross: { total: number; toPar: number; rank: number; tied: boolean }; net: { rank: number } }[]).find((r) => r.playerIds.join() === ids.join())!;
     // Both sides add up to 36 (par), so the hardest hole decides: p3 made 3 on hole 1 against a 4.
     expect(row(['p3', 'p4']).gross).toMatchObject({ total: 36, toPar: 0, rank: 1, tied: false });

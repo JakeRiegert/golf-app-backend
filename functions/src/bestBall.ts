@@ -14,7 +14,9 @@ import { UsageTracker } from './usage';
 //   rounds/{rid}/groups/{gid}.teamSides     [{ id, playerIds }] the sides in each group
 
 export const BEST_BALL = 'bestBall';
-export const BEST_BALL_VERSION = 1;
+// 2: the document also carries each player's playing handicap at this format's allowance (`playing`), so a phone can
+// draw the net ball on every hole.
+export const BEST_BALL_VERSION = 2;
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
@@ -45,6 +47,7 @@ export function buildBestBallRows(input: BestBallInput) {
   const snapshot = (round.playingHandicaps ?? {}) as Record<string, number>;
   const allowance = config.allowancePercent / 100;
   const scratch = new Set<string>();
+  const playingByPlayer: Record<string, number> = {};
   const sides: SideLine[] = [];
   for (const group of input.groups) {
     for (const side of ((group.data.teamSides ?? []) as TeamSide[]).filter((s) => typeof s.id === 'string' && Array.isArray(s.playerIds))) {
@@ -60,6 +63,7 @@ export function buildBestBallRows(input: BestBallInput) {
           const parOfRound = holesInPlay.reduce((sum, h) => sum + (parForTable(course, h, resolved.table) ?? 0), 0);
           playing = playingHandicap(index, resolved.pair, parOfRound, round.holesPlanned, allowance);
         } else scratch.add(playerId);
+        playingByPlayer[playerId] = playing;
         const holesMissing = holesInPlay.filter((h) => !scores.has(h)).length;
         const marked = input.incomplete[playerId] !== undefined && holesMissing > 0;
         return {
@@ -77,7 +81,7 @@ export function buildBestBallRows(input: BestBallInput) {
   const rows = bestBallStandings(sides, { holesInPlay, count: config.count, countback: round.scoring?.tiebreak === 'countback', hardestOrder });
   // Best net rank first when the round plays net, else best gross; sides with nothing scored last; then by id.
   rows.sort((a, b) => (a.gross?.rank ?? 1e9) - (b.gross?.rank ?? 1e9) || a.sideId.localeCompare(b.sideId));
-  return { rows, scratch: [...scratch].sort() };
+  return { rows, scratch: [...scratch].sort(), playing: playingByPlayer };
 }
 
 // Writes the document, unless what is stored was built from newer input (same guard as the stroke play board).
@@ -102,6 +106,8 @@ export async function writeBestBall(
     rows: fields.built.rows,
     // Players with no handicap, who played as scratch.
     scratch: fields.built.scratch,
+    // Each player's playing handicap at the format's allowance (strokes received on the round), by player id.
+    playing: fields.built.playing,
     basisMs: fields.basisMs,
     updatedAt: FieldValue.serverTimestamp(),
   };
