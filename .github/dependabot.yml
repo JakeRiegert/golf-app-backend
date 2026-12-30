@@ -9,6 +9,13 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # Types for the Node version the functions run on (22); a newer major would describe APIs that do not exist there.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+      # Needs Java 25 for the emulators; CI and local machines run 21. Lift this with the JDK bump.
+      - dependency-name: firebase-tools
+        update-types: [version-update:semver-major]
   - package-ecosystem: github-actions
     directory: /
     schedule:
