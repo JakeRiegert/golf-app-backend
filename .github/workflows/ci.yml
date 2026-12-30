@@ -16,6 +16,10 @@ on:
     - cron: '0 8 * * *'
   workflow_dispatch:
 
+# Least privilege: CI only reads the code. (Without this line the token can default to write access.)
+permissions:
+  contents: read
+
 jobs:
   functions:
     runs-on: ubuntu-latest
