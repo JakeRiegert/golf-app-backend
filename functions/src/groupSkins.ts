@@ -24,7 +24,7 @@ import {
   voidedAnswers,
 } from './skins';
 import { refreshSkinsBoardSafely } from './skinsBoard';
-import { SkinsAnswer, SkinsScoring, SkinsSettings } from './skinsRules';
+import { resolveEntrant, SkinsAnswer, SkinsScoring, SkinsSettings } from './skinsRules';
 import { callable, UsageTracker } from './usage';
 
 // Group skins (docs/skins-design.md): a side game inside one playing group, informal and separate from the field game.
@@ -308,6 +308,111 @@ export async function setGroupSkinsEntry(
   });
 }
 
+// ---- fixing who is in, once the game has locked ---------------------------------------------------------------
+
+export interface FixGroupSkinsLineupInput {
+  tournamentId?: unknown;
+  roundId?: unknown;
+  groupId?: unknown;
+  playerId?: unknown;
+  in?: unknown;
+}
+
+export interface FixGroupSkinsLineupView {
+  roundId: string;
+  groupId: string;
+  playerId: string;
+  in: boolean;
+  // False when the player already counted that way and nothing was written.
+  changed: boolean;
+}
+
+// The organizer's override (organizer only, any time until the round ends): put a player in or out of a game that has
+// already locked. An organizer's answer always counts whenever it was given, so the whole game is simply worked out again
+// from hole 1 with the new line-up (the results rebuild below). Someone who is in the group now but was not at the lock can
+// be put in; they join the game's members. Everyone in the game, before or after, is told, and the feed keeps the record.
+export async function fixGroupSkinsLineup(
+  db: Firestore,
+  uid: string,
+  input: FixGroupSkinsLineupInput,
+  usage: UsageTracker,
+  nowMs: () => number = Date.now,
+): Promise<FixGroupSkinsLineupView> {
+  const tournamentId = requireTournamentId(input.tournamentId);
+  const roundId = requireId('roundId', input.roundId);
+  const groupId = requireId('groupId', input.groupId);
+  const playerId = requireId('playerId', input.playerId);
+  if (typeof input.in !== 'boolean') throw new HttpsError('invalid-argument', 'in must be true or false');
+  const value = input.in;
+  usage.forTournament(tournamentId);
+  const tournamentRef = db.collection('tournaments').doc(tournamentId);
+  const roundRef = tournamentRef.collection('rounds').doc(roundId);
+
+  const view = await db.runTransaction(async (tx) => {
+    const tournament = await readActiveTournament(tx, tournamentRef, usage);
+    if (!isAdminOf(tournament, uid)) throw new HttpsError('permission-denied', 'Only the organizer or co-admin can fix who is in a group game');
+    const roundSnap = await tx.get(roundRef);
+    usage.read();
+    const round = roundSnap.data();
+    if (!round) throw new HttpsError('not-found', 'Round not found in this tournament');
+    assertGroupOpen(round);
+    const gameRef = roundRef.collection('groupSkins').doc(groupId);
+    const [groupSnap, gameSnap, entries, member] = await Promise.all([
+      tx.get(roundRef.collection('groups').doc(groupId)),
+      tx.get(gameRef),
+      tx.get(gameRef.collection('entries')),
+      tx.get(tournamentRef.collection('players').doc(playerId)),
+    ]);
+    usage.read(3 + entries.size);
+    if (!groupSnap.exists) throw new HttpsError('not-found', 'That group is not in this round');
+    const game = gameSnap.data();
+    if (!game) throw new HttpsError('failed-precondition', 'This group has not set up skins');
+    const lockAtMs = num(game.lockAtMs);
+    if (lockAtMs === null) {
+      throw new HttpsError('failed-precondition', 'This group has not started playing yet. Answer for the player in the normal way.');
+    }
+    const members = ((game.members ?? []) as string[]).slice();
+    const inGroupNow = ((groupSnap.data()!.playerIds ?? []) as string[]).includes(playerId);
+    if (!members.includes(playerId) && !inGroupNow) throw new HttpsError('not-found', 'That player is not in this group game');
+    if (value && (!member.exists || member.data()?.withdrawn === true)) {
+      throw new HttpsError('failed-precondition', 'That player is not playing in this tournament, so they cannot be put in');
+    }
+
+    const settings = groupSettings(game);
+    const history = new Map(entries.docs.map((d) => [d.id, answersOf(d.data())]));
+    const standing = (id: string, answers: Map<string, SkinsAnswer[]>) => resolveEntrant({ settings, answers: answers.get(id) ?? [], lockAtMs, inFieldAtStart: true }).in;
+    const view: FixGroupSkinsLineupView = { roundId, groupId, playerId, in: value, changed: false };
+    if (standing(playerId, history) === value) return view;
+
+    const answer: SkinsAnswer = { in: value, by: uid, byAdmin: true, atMs: nowMs() };
+    const after = new Map(history);
+    after.set(playerId, [...(history.get(playerId) ?? []), answer]);
+    tx.set(gameRef.collection('entries').doc(playerId), entryDoc(playerId, after.get(playerId)!));
+    usage.wrote();
+    const nextMembers = members.includes(playerId) ? members : [...members, playerId].sort();
+    tx.update(gameRef, { ...(nextMembers.length !== members.length ? { members: nextMembers } : {}), updatedAt: FieldValue.serverTimestamp() });
+    usage.wrote();
+    view.changed = true;
+
+    // Told: everyone who was in the game, everyone who is in it now, and the player themselves. No money in the note.
+    const told = new Set<string>([playerId]);
+    for (const id of nextMembers) if (standing(id, history) || standing(id, after)) told.add(id);
+    for (const id of [...told].sort()) {
+      logActivity(tx, tournamentRef, usage, {
+        type: 'group_skins_lineup_fixed',
+        actorId: uid,
+        level: 'affected',
+        targetPlayerId: id,
+        data: { roundId, number: round.number ?? null, groupId, playerId, in: value },
+      });
+    }
+    return view;
+  });
+  // The money and the winners are worked out again from hole 1 with the new line-up.
+  if (view.changed) await refreshGroupSkinsSafely(db, tournamentId, roundId, usage);
+  return view;
+}
+
 // ---- the lock ------------------------------------------------------------------------------------------------
 
 // Called for every score that is accepted, before the transaction's writes. The group's first score fixes the lock at
@@ -490,6 +595,10 @@ export async function refreshGroupSkinsSafely(db: Firestore, tournamentId: strin
 
 export const setGroupSkinsCallable = callable<SetGroupSkinsInput, GroupSkinsView>('setGroupSkins', async (request, usage, uid) =>
   setGroupSkins(getDb(), uid, request.data ?? {}, usage),
+);
+
+export const fixGroupSkinsLineupCallable = callable<FixGroupSkinsLineupInput, FixGroupSkinsLineupView>('fixGroupSkinsLineup', async (request, usage, uid) =>
+  fixGroupSkinsLineup(getDb(), uid, request.data ?? {}, usage),
 );
 
 export const setGroupSkinsEntryCallable = callable<SetGroupSkinsEntryInput, GroupSkinsEntryView>('setGroupSkinsEntry', async (request, usage, uid) =>

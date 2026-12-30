@@ -2,7 +2,7 @@ import { initializeApp } from 'firebase-admin/app';
 import { Firestore, getFirestore } from 'firebase-admin/firestore';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { refreshGroupSkins, setGroupSkins, setGroupSkinsEntry } from '../src/groupSkins';
+import { fixGroupSkinsLineup, refreshGroupSkins, setGroupSkins, setGroupSkinsEntry } from '../src/groupSkins';
 import { setGroups } from '../src/groups';
 import { joinTournament } from '../src/roster';
 import { correctScore, endRound, markIncomplete } from '../src/roundEnd';
@@ -41,7 +41,7 @@ async function setup() {
   await setGroups(db, 'org', { tournamentId: t.id, roundId: round.id, groups: [{ playerIds: ['p1', 'p2'] }, { playerIds: ['p3', 'p4'] }] as never }, u());
   const groups = await db.collection('tournaments').doc(t.id).collection('rounds').doc(round.id).collection('groups').get();
   const idOf = (p: string) => groups.docs.find((g) => (g.data().playerIds as string[]).includes(p))!.id;
-  return { tid: t.id, rid: round.id, a: idOf('p1'), b: idOf('p3') };
+  return { tid: t.id, rid: round.id, a: idOf('p1'), b: idOf('p3'), inviteCode: t.inviteCode };
 }
 
 type Ctx = Awaited<ReturnType<typeof setup>>;
@@ -353,5 +353,88 @@ describe('the settle-up board and a correction', () => {
       expect(n.data).toMatchObject({ hole: 1, correctedPlayerId: 'p1', groupSkins: { holes: [{ hole: 1, from: 'p1', to: 'p2' }], money: { p1: -1000, p2: 1000 } } });
     }
     expect((await result(c, c.a))!.balances.p2.net).toBe(500);
+  });
+});
+
+describe('fixing who is in after the game has locked', () => {
+  const fix = (c: Ctx, uid: string, playerId: string, isIn: boolean, over: Record<string, unknown> = {}) =>
+    fixGroupSkinsLineup(db, uid, { tournamentId: c.tid, roundId: c.rid, groupId: c.a, playerId, in: isIn, ...over }, u());
+  const notes = async (c: Ctx) =>
+    (await db.collection('tournaments').doc(c.tid).collection('activity').where('type', '==', 'group_skins_lineup_fixed').get()).docs.map((d) => d.data());
+
+  // p1 is in, p2 never answered, so when the group tees off the game is called off.
+  async function calledOff() {
+    const c = await setup();
+    await set(c, 'p1', { entry: 5 });
+    await startRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    await score(c, 'p1', 1, 4);
+    await score(c, 'p2', 1, 5);
+    expect((await result(c, c.a))!.status).toBe('calledOff');
+    return c;
+  }
+
+  it('puts a player in after the lock, works the game out again from hole 1 and tells the players', async () => {
+    const c = await calledOff();
+    const view = await fix(c, 'org', 'p2', true);
+    expect(view).toMatchObject({ groupId: c.a, playerId: 'p2', in: true, changed: true });
+    const r = (await result(c, c.a))!;
+    expect(r.status).not.toBe('calledOff');
+    expect(r).toMatchObject({ potCents: 1000, totalSkins: 1, members: ['p1', 'p2'] });
+    expect(r.holes[0]).toMatchObject({ hole: 1, status: 'won', winnerId: 'p1' });
+    expect(r.balances.p2).toMatchObject({ paidIn: 500, net: -500 });
+    // The answer is the organizer's, so the player's own tap cannot undo it and it is on record.
+    const entry = (await gameRef(c, c.a).collection('entries').doc('p2').get()).data()!;
+    expect(entry.in).toBe(true);
+    const told = await notes(c);
+    expect(told.map((n) => n.targetPlayerId).sort()).toEqual(['p1', 'p2']);
+    for (const n of told) {
+      expect(n.level).toBe('affected');
+      expect(n.data).toMatchObject({ groupId: c.a, playerId: 'p2', in: true });
+      expect(JSON.stringify(n.data)).not.toMatch(/cents|net|balance/i);
+    }
+  });
+
+  it('puts a player out again, and does nothing when they already count that way', async () => {
+    const c = await calledOff();
+    await fix(c, 'org', 'p2', true);
+    expect((await fix(c, 'org', 'p2', true)).changed).toBe(false);
+    expect(await notes(c)).toHaveLength(2);
+    const out = await fix(c, 'org', 'p2', false);
+    expect(out.changed).toBe(true);
+    expect((await result(c, c.a))!.status).toBe('calledOff');
+    // Someone who was never in is already out.
+    expect((await fix(c, 'org', 'p1', true)).changed).toBe(false);
+  });
+
+  it('is for organizers, after the lock and before the round ends, for people of that group', async () => {
+    const c = await setup();
+    await set(c, 'p1', { entry: 5 });
+    await answer(c, 'p2', true);
+    // Not locked yet: the normal answer does the job.
+    await expect(fix(c, 'org', 'p2', false)).rejects.toThrow(/not started playing/);
+    await startRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    await score(c, 'p1', 1, 4);
+    await score(c, 'p2', 1, 5);
+    await expect(fix(c, 'p1', 'p2', false)).rejects.toThrow(/Only the organizer/);
+    await expect(fix(c, 'org', 'p3', true)).rejects.toThrow(/not in this group game/);
+    await expect(fix(c, 'org', 'p2', 'yes' as never)).rejects.toThrow(/true or false/);
+    await expect(fixGroupSkinsLineup(db, 'org', { tournamentId: c.tid, roundId: c.rid, playerId: 'p2', in: false }, u())).rejects.toThrow(/groupId/);
+    await expect(fix(c, 'org', 'p2', false, { groupId: c.b })).rejects.toThrow(/not set up skins/);
+    await markIncomplete(db, 'org', { tournamentId: c.tid, roundId: c.rid, allMissing: true }, u());
+    await endRound(db, 'org', { tournamentId: c.tid, roundId: c.rid }, u());
+    await expect(fix(c, 'org', 'p2', false)).rejects.toThrow(/can no longer be changed/);
+  });
+
+  it('lets an organizer add someone who joined the group after the lock', async () => {
+    const c = await calledOff();
+    await joinTournament(db, 'p5', { inviteCode: c.inviteCode }, u());
+    await roundRef(c).collection('groups').doc(c.a).update({ playerIds: ['p1', 'p2', 'p5'] });
+    await fix(c, 'org', 'p5', true);
+    expect((await game(c, c.a))!.members).toEqual(['p1', 'p2', 'p5']);
+    // p5 has no score, so no entry is owed yet and the game is still only p1 in.
+    await score(c, 'p5', 1, 3);
+    const r = (await result(c, c.a))!;
+    expect(r.status).not.toBe('calledOff');
+    expect(r.holes[0]).toMatchObject({ hole: 1, status: 'won', winnerId: 'p5' });
   });
 });

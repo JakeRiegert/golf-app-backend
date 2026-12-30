@@ -38,7 +38,7 @@ export { setTeamPotCallable as setTeamPot, setTeamPotTiebreakCallable as setTeam
 export { setRoundTeamPointsCallable as setRoundTeamPoints, setTeamCompetitionCallable as setTeamCompetition } from './teamPoints';
 export { setRoundSkinsCallable as setRoundSkins, setSkinsEntryCallable as setSkinsEntry } from './skins';
 export { setTournamentSkinsCallable as setTournamentSkins } from './skinsPlan';
-export { setGroupSkinsCallable as setGroupSkins, setGroupSkinsEntryCallable as setGroupSkinsEntry } from './groupSkins';
+export { fixGroupSkinsLineupCallable as fixGroupSkinsLineup, setGroupSkinsCallable as setGroupSkins, setGroupSkinsEntryCallable as setGroupSkinsEntry } from './groupSkins';
 export {
   markSkinsPaymentCallable as markSkinsPayment,
   setSkinsMoneyVisibilityCallable as setSkinsMoneyVisibility,

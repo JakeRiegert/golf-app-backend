@@ -58,6 +58,7 @@ export const ACTIVITY_TYPES = [
   'skins_payment_undone',
   'skins_money_visibility_changed',
   'group_skins_moved',
+  'group_skins_lineup_fixed',
   'match_settings_changed',
   'hole_conceded',
   'concession_undone',
@@ -114,6 +115,7 @@ export const CATEGORY_OF_TYPE: Record<ActivityType, ActivityCategory> = {
   skins_plan_changed: 'changes',
   skins_entry_set: 'changes',
   group_skins_moved: 'scoring',
+  group_skins_lineup_fixed: 'changes',
   match_settings_changed: 'changes',
   // A concession gives a point away, so everyone in the tournament can see who conceded what.
   hole_conceded: 'scoring',
@@ -164,6 +166,7 @@ export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   skins_settings_changed: "A round's skins were turned on, off or changed. If the terms changed, everyone answers in or out again.",
   skins_plan_changed: 'The organizer set skins for the whole event. Rounds not started take it; answers clear if the terms changed.',
   skins_entry_set: 'The organizer answered in or out of skins for a player.',
+  group_skins_lineup_fixed: "The organizer put a player in or out of a group's skins after it started. Only that game's players and organizers see it.",
   group_skins_moved: 'A correction moved a skin or money inside a playing group. Only the players it moved and the organizers see it.',
   match_settings_changed: "A round's match play was turned on, off or changed (net or gross, the points). The old and new settings are shown.",
   hole_conceded: 'A side conceded a hole in a match. The hole goes to the other side, whatever the scores; the scores themselves stay on the cards.',
