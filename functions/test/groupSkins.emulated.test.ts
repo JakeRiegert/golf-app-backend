@@ -117,6 +117,36 @@ describe('setting up a group game', () => {
     expect(await answers(c, c.a)).toEqual({ p2: true });
   });
 
+  it('tells each player whose answer was cleared, but not the one who changed the terms', async () => {
+    const c = await setup();
+    const cleared = async () =>
+      (await db.collection('tournaments').doc(c.tid).collection('activity').where('type', '==', 'group_skins_answers_cleared').get()).docs.map((d) => d.data());
+    await set(c, 'p1');
+    await answer(c, 'p2', true);
+    // Same terms again: nothing cleared, nobody told.
+    await set(c, 'p1');
+    expect(await cleared()).toHaveLength(0);
+    // p1 changes the entry: p2 is told, p1 (who did it) is not.
+    await set(c, 'p1', { entry: 6 });
+    const notes = await cleared();
+    expect(notes.map((n) => n.targetPlayerId)).toEqual(['p2']);
+    expect(notes[0]).toMatchObject({ level: 'affected', actorId: 'p1', data: { groupId: c.a, off: false, scoring: 'gross', entry: 6 } });
+    // An organizer outside the group changes it: both players are told.
+    await answer(c, 'p2', true);
+    await set(c, 'org', { groupId: c.a, entry: 7 });
+    expect((await cleared()).filter((n) => n.data.entry === 7).map((n) => n.targetPlayerId).sort()).toEqual(['p1', 'p2']);
+  });
+
+  it('tells the others when the game is turned off', async () => {
+    const c = await setup();
+    await set(c, 'p1');
+    await answer(c, 'p2', true);
+    await setGroupSkins(db, 'p1', { tournamentId: c.tid, roundId: c.rid, enabled: false }, u());
+    const notes = (await db.collection('tournaments').doc(c.tid).collection('activity').where('type', '==', 'group_skins_answers_cleared').get()).docs.map((d) => d.data());
+    expect(notes.map((n) => n.targetPlayerId)).toEqual(['p2']);
+    expect(notes[0].data).toMatchObject({ off: true, groupId: c.a });
+  });
+
   it('turns off, and removes the answers', async () => {
     const c = await setup();
     await set(c, 'p1');

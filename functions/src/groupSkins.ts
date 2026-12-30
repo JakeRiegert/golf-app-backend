@@ -109,6 +109,20 @@ function assertGroupOpen(round: DocumentData): void {
   }
 }
 
+// Tell each player whose answer was just cleared (everyone but the one who did it), so nobody finds out at the first tee.
+function tellAnswersCleared(
+  tx: Transaction,
+  tournamentRef: DocumentReference,
+  usage: UsageTracker,
+  actorId: string,
+  entries: FirebaseFirestore.QuerySnapshot,
+  data: Record<string, unknown>,
+): void {
+  for (const id of entries.docs.map((d) => d.id).filter((id) => id !== actorId).sort()) {
+    logActivity(tx, tournamentRef, usage, { type: 'group_skins_answers_cleared', actorId, level: 'affected', targetPlayerId: id, data });
+  }
+}
+
 // Anyone in the group (or an organizer): turn the group's game on or off and set its terms, until the group tees off.
 // Changing what a player agreed to (the entry, net or gross, how ties are settled) clears everyone's answer, so they
 // confirm again. A member who sets the terms is in (they proposed it); an organizer who sets them is not.
@@ -170,6 +184,7 @@ export async function setGroupSkins(db: Firestore, uid: string, input: SetGroupS
       tx.delete(gameRef);
       usage.wrote(1 + entries.size);
       view.answersCleared = entries.size;
+      tellAnswersCleared(tx, tournamentRef, usage, uid, entries, { roundId, number: round.number ?? null, groupId: group.id, off: true });
       return view;
     }
 
@@ -197,6 +212,16 @@ export async function setGroupSkins(db: Firestore, uid: string, input: SetGroupS
       for (const entry of entries.docs) tx.delete(entry.ref);
       usage.wrote(entries.size);
       view.answersCleared = entries.size;
+      tellAnswersCleared(tx, tournamentRef, usage, uid, entries, {
+        roundId,
+        number: round.number ?? null,
+        groupId: group.id,
+        off: false,
+        scoring: next.scoring,
+        grossBreaksTie: next.grossBreaksTie,
+        carryOver: next.carryOver,
+        entry: cents / 100,
+      });
       tx.set(gameRef, {
         groupId: group.id,
         roundId,
